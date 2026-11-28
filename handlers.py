@@ -3159,7 +3159,7 @@ async def handle_group_confirmation(update: Update, context: ContextTypes.DEFAUL
     confirmed = payment["confirmed"]
     rejected = payment["rejected"] if "rejected" in payment.keys() else 0
 
-    if text in ("تایید", "تایید پرداخت"):
+    if text in ("تایید", "تایید پرداخت", "تأیید", "تأیید پرداخت"):
         if rejected:
             await message.reply_text("این فیش رد شده است؛ فیش جایگزین باید بررسی شود.")
             return
