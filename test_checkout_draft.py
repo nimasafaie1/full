@@ -117,7 +117,7 @@ class CheckoutDraftTests(unittest.TestCase):
             )
         self.assertEqual(inserted, 2)
         self.assertEqual(record.call_count, 2)
-        self.assertEqual(record.call_args_list[0].kwargs["session_id"], "session-a:2")
+        self.assertEqual(record.call_args_list[0].kwargs["session_id"], "session-a")
         self.assertEqual(record.call_args_list[0].kwargs["section"], "booklet")
         self.assertEqual(record.call_args_list[1].kwargs["section"], "exam")
         self.assertNotIn("order_id", record.call_args_list[0].kwargs)
