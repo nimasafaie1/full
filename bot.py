@@ -292,8 +292,6 @@ registration_conv = ConversationHandler(
     name="registration_conv",
     persistent=HAS_PERSISTENCE,
 )
-app.add_handler(registration_conv)
-
 # ---------------------------------------------------------------------------
 # سفارش (جزوه آماده یا جزوه دلخواه) تا پرداخت
 #
@@ -361,6 +359,7 @@ order_conv = ConversationHandler(
         WAITING_RECEIPT: [MessageHandler(filters.ALL & ~filters.COMMAND, receive_receipt)],
     },
     fallbacks=[
+        CommandHandler("start", restart_order),
         CommandHandler("cancel", cancel),
         MessageHandler(
             filters.ChatType.PRIVATE & filters.Regex(f"^{re.escape(RESTART_BUTTON)}$"),
@@ -380,6 +379,7 @@ resubmit_conv = ConversationHandler(
         WAITING_RESUBMITTED_RECEIPT: [MessageHandler(filters.ALL & ~filters.COMMAND, receive_resubmitted_receipt)],
     },
     fallbacks=[
+        CommandHandler("start", restart_order),
         CommandHandler("cancel", cancel),
         MessageHandler(
             filters.ChatType.PRIVATE & filters.Regex(f"^{re.escape(RESTART_BUTTON)}$"),
@@ -390,6 +390,10 @@ resubmit_conv = ConversationHandler(
     persistent=HAS_PERSISTENCE,
 )
 app.add_handler(resubmit_conv)
+
+# registration_conv بعد از order/resubmit ثبت می‌شود تا /start در گفتگوی
+# فعال ابتدا به fallback همان گفتگو برسد و state قبلی را واقعاً خاتمه دهد.
+app.add_handler(registration_conv)
 
 
 # ---------------------------------------------------------------------------
