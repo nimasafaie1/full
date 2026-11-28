@@ -17,6 +17,7 @@ os.environ["CHAPALMA_PERSISTENCE_FILE"] = str(_project_dir / "test_bot_persisten
 BOT_TOKEN = os.getenv("BOT_TOKEN", "")
 GROUP_ID = int(os.getenv("GROUP_ID", "0"))
 DROP_PENDING_UPDATES = True
+PERSISTENCE_FILE = os.getenv("CHAPALMA_PERSISTENCE_FILE", str(_project_dir / "test_bot_persistence.pkl"))
 
 ADMIN_IDS = {65653596}
 OWNER_IDS = {65653596}
