@@ -2945,7 +2945,7 @@ async def handle_payment_callback(update: Update, context: ContextTypes.DEFAULT_
     if action == "confirm":
         changed = confirm_payment(payment_id)
         if not changed:
-            await query.answer("این پرداخت قبلاً بررسی شده یا رد شده است.", show_alert=True)
+            await query.message.reply_text("این پرداخت قبلاً بررسی شده یا رد شده است.")
             return
         try:
             if order_id is not None:
