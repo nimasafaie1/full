@@ -39,7 +39,7 @@ for _stream in (_sys.stdout, _sys.stderr):
 from config import BOT_TOKEN, GROUP_ID, DROP_PENDING_UPDATES, PERSISTENCE_FILE
 from database import create_tables
 from prices import TEACHERS
-from keyboards import teacher_label, CUSTOM_FILE_BUTTON, EXAMS_BUTTON
+from keyboards import teacher_label, CUSTOM_FILE_BUTTON, EXAMS_BUTTON, RESTART_BUTTON
 from states import (
     NAME,
     CHOOSING_GRADE,
@@ -93,6 +93,7 @@ from states import (
 )
 from handlers import (
     start,
+    restart_order,
     get_name,
     start_order_flow,
     error_handler,
@@ -278,6 +279,15 @@ app.add_handler(
 # callbackهای مدیریت پرداخت باید پیش از ConversationHandlerها ثبت شوند.
 app.add_handler(CallbackQueryHandler(handle_payment_callback, pattern=r"^pay:"))
 app.add_handler(CallbackQueryHandler(handle_fulfillment_callback, pattern=r"^fulfill:"))
+
+# دکمه شروع مجدد باید مستقل از state مکالمه کار کند؛ چون ممکن است کاربر
+# پس از منقضی‌شدن/پاک‌شدن state هنوز در منوی قبلی باشد.
+app.add_handler(
+    MessageHandler(
+        filters.ChatType.PRIVATE & filters.Regex(f"^{re.escape(RESTART_BUTTON)}$"),
+        restart_order,
+    )
+)
 
 
 # ---------------------------------------------------------------------------
