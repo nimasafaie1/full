@@ -164,6 +164,8 @@ from database import (
 from prices import (
     CHAPTERS,
     get_jozve_price,
+    get_nazari_booklet_price,
+    get_binding_options,
     format_price,
     get_custom_print_price,
     get_delivery_fee,
@@ -390,8 +392,126 @@ def _record_checkout_cart_events(user_id, user_data, event_type, cycle=None):
     return inserted
 
 
+def _calculate_current_cart_prices(cart):
+    """قیمت روز همه اقلام سبد را محاسبه می‌کند؛ تا تأیید اطلاع‌رسانی هیچ تغییری اعمال نمی‌شود."""
+    if not isinstance(cart, list) or not cart:
+        return False, [], "سبد خرید خالی است."
+
+    updates = []
+    for item in cart:
+        if not isinstance(item, dict):
+            return False, [], "اطلاعات یکی از اقلام سبد معتبر نیست."
+
+        item_type = item.get("type")
+        new_price = None
+        extra = {}
+
+        if item_type == "jozve":
+            color = item.get("print_type")
+            if color not in ("رنگی", "سیاه‌وسفید"):
+                return False, [], "نوع چاپ یکی از جزوه‌ها مشخص نیست."
+            new_price = get_jozve_price(
+                item.get("teacher"), item.get("grade"), item.get("chapter"), color
+            )
+
+        elif item_type == "nazari":
+            new_price = get_nazari_booklet_price(
+                item.get("chapter"), item.get("grade")
+            )
+
+        elif item_type == "exam":
+            exam = get_exam(item.get("exam_id"))
+            if not exam:
+                return False, [], f"آزمون «{item.get('chapter') or 'بدون عنوان'}» دیگر در آرشیو موجود نیست."
+            question_pages = _positive_int(exam.get("question_pages"))
+            answer_included = "پاسخنامه" in (item.get("chapter") or "")
+            answer_pages = _positive_int(exam.get("answer_pages")) if answer_included else 0
+            if not question_pages or (answer_included and not answer_pages):
+                return False, [], f"اطلاعات صفحات آزمون «{item.get('chapter') or 'بدون عنوان'}» کامل نیست."
+            quantity = max(1, _positive_int(item.get("quantity")) or 1)
+            side = "پشت‌ورو"
+            per_page = get_exam_print_price_per_page(side)
+            units = math.ceil(question_pages / 2) + math.ceil(answer_pages / 2)
+            new_price = per_page * units * quantity
+            chapter = f"{exam['subject']} - {exam['exam_date']}"
+            if answer_included:
+                chapter += " + پاسخنامه"
+            extra.update({
+                "pages": question_pages + answer_pages,
+                "chapter": chapter,
+                "teacher": exam.get("provider"),
+                "grade": exam.get("grade"),
+                "provider": exam.get("provider"),
+                "subject": exam.get("subject"),
+                "exam_date": exam.get("exam_date"),
+            })
+
+        elif item_type == "custom":
+            pages = _positive_int(item.get("pages"))
+            print_type = item.get("print_type") or ""
+            try:
+                color, side = print_type.split(" - ", 1)
+            except ValueError:
+                return False, [], f"نوع چاپ فایل «{item.get('file_name') or 'دلخواه'}» مشخص نیست."
+            if not pages or color not in ("رنگی", "سیاه‌وسفید") or side not in ("پشت‌ورو", "تک‌رو"):
+                return False, [], f"اطلاعات چاپ فایل «{item.get('file_name') or 'دلخواه'}» معتبر نیست."
+            units = math.ceil(pages / 2) if side == "پشت‌ورو" else pages
+            new_price = units * get_custom_print_price(color, side)
+            binding = item.get("binding") or "بدون صحافی"
+            binding_options = dict(get_binding_options(pages))
+            if binding not in binding_options:
+                return False, [], f"گزینه صحافی فایل «{item.get('file_name') or 'دلخواه'}» دیگر قابل انتخاب نیست."
+            new_price += binding_options[binding]
+
+        else:
+            return False, [], "نوع یکی از اقلام سبد برای به‌روزرسانی قیمت شناخته‌شده نیست."
+
+        if new_price is None:
+            return False, [], f"قیمت فعلی «{item.get('chapter') or item.get('file_name') or 'یکی از اقلام'}» در دسترس نیست."
+
+        old_price = int(item.get("price") or 0)
+        updates.append({
+            "item": item,
+            "old_price": old_price,
+            "new_price": int(new_price),
+            "extra": extra,
+            "description": _item_line(item).rsplit(" — ", 1)[0],
+        })
+
+    return True, updates, None
+
+
+def _price_change_notice(updates):
+    changed = [entry for entry in updates if entry["old_price"] != entry["new_price"]]
+    if not changed:
+        return None
+    lines = [
+        "📢 اطلاع‌رسانی تغییر قیمت سفارش قبلی",
+        "",
+        "از زمان ثبت سبد قبلی تا امروز، قیمت بعضی از اقلام تغییر کرده است. چون هنوز رسیدی برای این سفارش ثبت نشده بود، قیمت این اقلام بر اساس نرخ فعلی محاسبه می‌شود.",
+        "",
+        "🔄 تغییرات قیمت:",
+    ]
+    for entry in changed:
+        lines.append(
+            f"• {entry['description']}\n  {format_price(entry['old_price'])} ← {format_price(entry['new_price'])}"
+        )
+    lines.extend([
+        "",
+        "این پیام را جداگانه فرستادیم تا دلیل تفاوت مبلغ برایتان روشن باشد. مبلغ نهایی جدید در پیام بعدی نمایش داده می‌شود.",
+        "لطفاً پیش از واریز، مبلغ جدید را بررسی کنید. اگر مایل به ادامه سفارش نیستید، پرداختی انجام ندهید.",
+    ])
+    return "\n".join(lines)
+
+
+def _apply_current_cart_prices(updates):
+    for entry in updates:
+        entry["item"]["price"] = entry["new_price"]
+        entry["item"].update(entry["extra"])
+
+
 def _refresh_checkout_amounts(user_data):
-    """مبلغ پایه را از سبد و تخفیف/هزینه ارسال را از قواعد فعلی دوباره محاسبه می‌کند."""
+    """مبلغ پایه را از سبدِ به‌روزشده و تخفیف/هزینه ارسال را از قواعد فعلی دوباره محاسبه می‌کند."""
     cart = user_data.get("cart")
     checkout = user_data.get("checkout")
     if not isinstance(cart, list) or not isinstance(checkout, dict) or not cart:
@@ -497,6 +617,25 @@ async def resume_checkout(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return ConversationHandler.END
 
+    valid, price_updates, unavailable_reason = _calculate_current_cart_prices(cart)
+    if not valid:
+        await query.message.reply_text(
+            f"امکان ادامه سبد قبلی وجود ندارد: {unavailable_reason}\n\n"
+            "برای جلوگیری از محاسبه اشتباه، این سبد ادامه داده نمی‌شود. لطفاً سفارش جدیدی ثبت کنید.",
+            reply_markup=main_keyboard(),
+        )
+        _clear_receipt_data(context)
+        return ConversationHandler.END
+
+    notice = _price_change_notice(price_updates)
+    if notice:
+        try:
+            await query.message.reply_text(notice)
+        except Exception:
+            logger.exception("ارسال اطلاعیه تغییر قیمت به کاربر %s ناموفق بود", query.from_user.id)
+            return WAITING_RECEIPT
+
+    _apply_current_cart_prices(price_updates)
     valid, discount_removed = _refresh_checkout_amounts(user_data)
     if not valid:
         await query.message.reply_text(
