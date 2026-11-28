@@ -1,0 +1,194 @@
+import asyncio
+import time
+import unittest
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+
+import handlers
+import jobs
+
+
+class CheckoutDraftTests(unittest.TestCase):
+    def test_payment_prompt_expiry_boundary(self):
+        self.assertFalse(handlers._checkout_is_expired({"payment_prompt_expires_at": 101}, now=100))
+        self.assertTrue(handlers._checkout_is_expired({"payment_prompt_expires_at": 100}, now=100))
+        self.assertTrue(handlers._checkout_is_expired({"payment_prompt_expires_at": 99}, now=100))
+        self.assertFalse(handlers._checkout_is_expired({}))
+
+    def test_refresh_recalculates_cart_discount_and_delivery(self):
+        user_data = {
+            "cart": [{"price": 100}, {"price": 200}],
+            "checkout": {
+                "base_price": 1, "discount_code": "SAVE10",
+                "discount_amount": 1, "delivery": "ارسال به آموزشگاه پگاه و پویا",
+                "delivery_fee": 1,
+            },
+        }
+        with patch.object(handlers, "get_discount_code", return_value={"percent": 10}), \
+             patch.object(handlers, "get_delivery_fee", return_value=50):
+            valid, removed = handlers._refresh_checkout_amounts(user_data)
+
+        self.assertTrue(valid)
+        self.assertFalse(removed)
+        self.assertEqual(user_data["checkout"]["base_price"], 300)
+        self.assertEqual(user_data["checkout"]["discount_amount"], 30)
+        self.assertEqual(user_data["checkout"]["delivery_fee"], 50)
+        self.assertEqual(user_data["checkout"]["price"], 320)
+
+    def test_refresh_removes_invalid_discount(self):
+        user_data = {
+            "cart": [{"price": 300}],
+            "checkout": {"discount_code": "OLD", "discount_amount": 80,
+                         "delivery": "تحویل حضوری", "delivery_fee": 0},
+        }
+        with patch.object(handlers, "get_discount_code", return_value=None):
+            valid, removed = handlers._refresh_checkout_amounts(user_data)
+        self.assertTrue(valid)
+        self.assertTrue(removed)
+        self.assertIsNone(user_data["checkout"]["discount_code"])
+        self.assertEqual(user_data["checkout"]["price"], 300)
+
+    def test_resume_refreshes_prompt_and_uses_customer_id(self):
+        user_data = {
+            "cart": [{"price": 300}],
+            "checkout": {"base_price": 300, "discount_amount": 0,
+                         "delivery": "تحویل حضوری", "delivery_fee": 0},
+            "draft_created_at": time.time(),
+            "draft_last_activity_at": time.time(),
+        }
+        query = SimpleNamespace(
+            from_user=SimpleNamespace(id=123),
+            message=SimpleNamespace(reply_text=AsyncMock()),
+            answer=AsyncMock(),
+        )
+        update = SimpleNamespace(callback_query=query)
+        context = SimpleNamespace(user_data=user_data)
+
+        with patch.object(handlers, "_send_payment_prompt", new=AsyncMock()) as send_prompt:
+            state = asyncio.run(handlers.resume_checkout(update, context))
+
+        self.assertEqual(state, handlers.WAITING_RECEIPT)
+        query.answer.assert_awaited_once()
+        send_prompt.assert_awaited_once_with(
+            query.message, context, resumed=True, user_id=123
+        )
+        self.assertIn("payment_prompt_cycle", user_data)
+
+    def test_expired_receipt_is_not_registered_as_order(self):
+        message = SimpleNamespace(
+            text=None, photo=[SimpleNamespace(file_id="receipt-file")],
+            reply_text=AsyncMock(),
+        )
+        update = SimpleNamespace(
+            message=message,
+            effective_user=SimpleNamespace(id=123),
+        )
+        context = SimpleNamespace(user_data={
+            "cart": [{"price": 300}],
+            "checkout": {"price": 300},
+            "payment_prompt_expires_at": time.time() - 1,
+        })
+
+        with patch.object(handlers, "save_order_with_items") as save_order:
+            state = asyncio.run(handlers.receive_receipt(update, context))
+
+        self.assertEqual(state, handlers.WAITING_RECEIPT)
+        save_order.assert_not_called()
+        message.reply_text.assert_awaited_once()
+        markup = message.reply_text.await_args.kwargs["reply_markup"]
+        self.assertEqual(
+            markup.inline_keyboard[0][0].callback_data,
+            handlers.CHECKOUT_RESUME_CALLBACK,
+        )
+
+    def test_analytics_are_recorded_per_cart_item_without_order_id(self):
+        user_data = {
+            "analytics_session_id": "session-a",
+            "cart": [
+                {"type": "jozve", "teacher": "امامی", "grade": "دهم",
+                 "chapter": "فصل ۱", "price": 100},
+                {"type": "exam", "provider": "قلمچی", "subject": "ریاضی",
+                 "exam_date": "آبان", "price": 200},
+            ],
+        }
+        with patch.object(handlers, "record_analytics_event", return_value=True) as record:
+            inserted = handlers._record_checkout_cart_events(
+                123, user_data, "payment_prompt_shown", cycle=2
+            )
+        self.assertEqual(inserted, 2)
+        self.assertEqual(record.call_count, 2)
+        self.assertEqual(record.call_args_list[0].kwargs["session_id"], "session-a:2")
+        self.assertEqual(record.call_args_list[0].kwargs["section"], "booklet")
+        self.assertEqual(record.call_args_list[1].kwargs["section"], "exam")
+        self.assertIsNone(record.call_args_list[0].kwargs["order_id"])
+
+    def test_maintenance_notifies_once_when_prompt_expires(self):
+        now = time.time()
+        data = {
+            "cart": [{"type": "jozve", "price": 100}],
+            "checkout": {"price": 100},
+            "analytics_session_id": "s1",
+            "payment_prompt_cycle": 1,
+            "payment_prompt_expires_at": now - 1,
+            "payment_prompt_notified": False,
+            "draft_created_at": now - 100,
+            "draft_last_activity_at": now - 100,
+        }
+        send_message = AsyncMock()
+        context = SimpleNamespace(
+            application=SimpleNamespace(user_data={123: data}),
+            bot=SimpleNamespace(send_message=send_message),
+        )
+        with patch("database.record_analytics_event", return_value=True):
+            asyncio.run(jobs.checkout_draft_maintenance(context))
+            asyncio.run(jobs.checkout_draft_maintenance(context))
+
+        self.assertTrue(data["payment_prompt_expired"])
+        self.assertTrue(data["payment_prompt_notified"])
+        self.assertEqual(send_message.await_count, 1)
+        markup = send_message.await_args.kwargs["reply_markup"]
+        self.assertEqual(markup.inline_keyboard[0][0].callback_data, "checkout_resume")
+
+    def test_seven_day_cleanup_only_removes_unpaid_draft_data(self):
+        now = time.time()
+        data = {
+            "cart": [{"price": 100}],
+            "checkout": {"price": 100},
+            "analytics_session_id": "keep-me",
+            "draft_created_at": now - jobs.ABANDONED_DRAFT_TTL_SECONDS - 1,
+            "draft_last_activity_at": now - jobs.ABANDONED_DRAFT_TTL_SECONDS - 1,
+        }
+        send_message = AsyncMock()
+        context = SimpleNamespace(
+            application=SimpleNamespace(user_data={123: data}),
+            bot=SimpleNamespace(send_message=send_message),
+        )
+        asyncio.run(jobs.checkout_draft_maintenance(context))
+
+        self.assertNotIn("cart", data)
+        self.assertNotIn("checkout", data)
+        self.assertEqual(data["analytics_session_id"], "keep-me")
+        send_message.assert_awaited_once()
+
+    def test_real_order_draft_is_never_cleaned(self):
+        now = time.time()
+        data = {
+            "cart": [{"price": 100}],
+            "checkout": {"price": 100},
+            "receipt_order_id": 77,
+            "draft_created_at": now - jobs.ABANDONED_DRAFT_TTL_SECONDS - 1,
+            "draft_last_activity_at": now - jobs.ABANDONED_DRAFT_TTL_SECONDS - 1,
+        }
+        send_message = AsyncMock()
+        context = SimpleNamespace(
+            application=SimpleNamespace(user_data={123: data}),
+            bot=SimpleNamespace(send_message=send_message),
+        )
+        asyncio.run(jobs.checkout_draft_maintenance(context))
+        self.assertIn("cart", data)
+        self.assertEqual(data["receipt_order_id"], 77)
+        send_message.assert_not_awaited()
+
+
+if __name__ == "__main__":
+    unittest.main()
