@@ -1,4 +1,4 @@
-name: Offline audit tests # rerun after diagnostic logger fix
+name: Offline audit tests # include post-update state diagnostics
 
 on:
   push:
