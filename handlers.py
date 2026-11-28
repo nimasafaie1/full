@@ -2832,6 +2832,8 @@ async def receive_receipt(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return WAITING_RECEIPT
 
+    # در فاصله‌ی کوتاه پردازش عکس، جاب انقضا نباید هم‌زمان سبد را منقضی کند.
+    context.user_data["receipt_processing_at"] = datetime.now().timestamp()
     user = update.effective_user
     cart = _get_cart(context)
     checkout = context.user_data.get("checkout")
@@ -2898,6 +2900,7 @@ async def receive_receipt(update: Update, context: ContextTypes.DEFAULT_TYPE):
     except Exception:
         # رسید به ادمین نرسیده ⇒ پرداخت تأیید نشده است. سبد و اطلاعات سفارش
         # دست‌نخورده می‌ماند تا کاربر بتواند دوباره فیش را بفرستد.
+        context.user_data.pop("receipt_processing_at", None)
         await _safe_reply_text(update, RECEIPT_FAILED_TO_USER, restart_keyboard())
         return WAITING_RECEIPT
 
@@ -2907,6 +2910,7 @@ async def receive_receipt(update: Update, context: ContextTypes.DEFAULT_TYPE):
         payment_id = save_payment(order_id, user.id, sent.message_id)
     except Exception as exc:
         logger.error("ثبت پرداخت سفارش %s ناموفق بود: %s: %s", order_id, type(exc).__name__, exc)
+        context.user_data.pop("receipt_processing_at", None)
         await _safe_reply_text(
             update,
             "⚠️ رسید شما به ادمین رسید، اما ثبت آن در سامانه با مشکل مواجه شد.\n"
@@ -2920,6 +2924,7 @@ async def receive_receipt(update: Update, context: ContextTypes.DEFAULT_TYPE):
         logger.error("افزودن دکمه‌های بررسی به پیام پرداخت %s ناموفق بود: %s", payment_id, exc)
 
     context.user_data.pop("receipt_order_id", None)
+    context.user_data.pop("receipt_processing_at", None)
     _record_checkout_cart_events(user.id, context.user_data, "receipt_submitted")
 
     for item in cart:
@@ -2947,8 +2952,8 @@ async def receive_receipt(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 def _clear_receipt_data(context: ContextTypes.DEFAULT_TYPE):
     for key in (
-        "order", "cart", "checkout", "receipt_order_id",
-        "payment_prompt_started_at", "payment_prompt_expires_at",
+        "order", "cart", "checkout", "receipt_order_id", "receipt_processing_at",
+        "receipt_processing_at", "payment_prompt_started_at", "payment_prompt_expires_at",
         "payment_prompt_expired", "payment_prompt_notified",
         "payment_prompt_cycle", "draft_created_at", "draft_last_activity_at",
     ):
