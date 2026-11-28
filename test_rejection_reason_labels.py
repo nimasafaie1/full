@@ -5,7 +5,7 @@ from pathlib import Path
 
 class RejectionReasonLabelTests(unittest.TestCase):
     def test_exactly_three_rejection_reasons_are_preserved(self):
-        source = (Path(__file__).resolve().parents[1] / "handlers.py").read_text(encoding="utf-8")
+        source = (Path(__file__).resolve().parents[0] / "handlers.py").read_text(encoding="utf-8")
         tree = ast.parse(source)
         assignment = next(
             node for node in tree.body
