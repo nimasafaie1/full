@@ -95,9 +95,9 @@ class GroupReplyFallbackTests(unittest.TestCase):
         send_message = AsyncMock()
         context = SimpleNamespace(bot=SimpleNamespace(send_message=send_message))
 
-        with patch.object(handlers, "_require_admin", new=AsyncMock(return_value=True)), \\
-             patch("database.get_payment_by_group_message", return_value=payment), \\
-             patch("database.confirm_payment", return_value=True), \\
+        with patch.object(handlers, "_require_admin", new=AsyncMock(return_value=True)), \
+             patch("database.get_payment_by_group_message", return_value=payment), \
+             patch("database.confirm_payment", return_value=True), \
              patch.object(handlers, "record_order_payment_analytics"):
             asyncio.run(handlers.handle_group_confirmation(update, context))
 
@@ -115,8 +115,8 @@ class GroupReplyFallbackTests(unittest.TestCase):
         send_message = AsyncMock()
         context = SimpleNamespace(bot=SimpleNamespace(send_message=send_message))
 
-        with patch.object(handlers, "_require_admin", new=AsyncMock(return_value=True)), \\
-             patch("database.get_payment_by_group_message", return_value=payment), \\
+        with patch.object(handlers, "_require_admin", new=AsyncMock(return_value=True)), \
+             patch("database.get_payment_by_group_message", return_value=payment), \
              patch("database.mark_order_shipped", return_value=True):
             asyncio.run(handlers.handle_group_confirmation(update, context))
 
