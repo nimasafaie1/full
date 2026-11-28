@@ -314,8 +314,8 @@ class CheckoutDraftTests(unittest.TestCase):
         self.assertEqual(item["price"], 1_500_000)
         self.assertEqual(user_data["checkout"]["base_price"], 1_500_000)
         self.assertEqual([kind for kind, _ in events], ["notice", "prompt"])
-        self.assertIn("۱٬۰۰۰٬۰۰۰", events[0][1].replace(",", "٬") if False else events[0][1])
-        self.assertIn("۱٬۵۰۰٬۰۰۰", events[0][1])
+        self.assertIn("1٬000٬000", events[0][1])
+        self.assertIn("1٬500٬000", events[0][1])
         prompt.assert_awaited_once()
 
     def test_failed_price_notice_does_not_apply_new_price_or_send_prompt(self):
