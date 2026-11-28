@@ -134,6 +134,8 @@ class CheckoutDraftTests(unittest.TestCase):
         self.assertEqual(record.call_args_list[0].kwargs["session_id"], "session-a")
         self.assertEqual(record.call_args_list[0].kwargs["section"], "booklet")
         self.assertEqual(record.call_args_list[1].kwargs["section"], "exam")
+        self.assertEqual(user_data["cart"][0]["_analytics_session_id"], "session-a")
+        self.assertEqual(user_data["cart"][1]["_analytics_session_id"], "session-a")
         self.assertNotIn("order_id", record.call_args_list[0].kwargs)
 
     def test_maintenance_notifies_once_when_prompt_expires(self):
