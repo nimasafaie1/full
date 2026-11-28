@@ -635,6 +635,30 @@ else:
     )
 
 
+async def log_conversation_state_after_update(update, context):
+    """ثبت وضعیت مکالمه‌ها پس از پردازش آپدیت، بدون شناسه یا متن کاربر."""
+    active = []
+    for handler in (
+        registration_conv,
+        order_conv,
+        resubmit_conv,
+        admin_exam_conv,
+        admin_booklet_conv,
+    ):
+        states = list(getattr(handler, "_conversations", {}).values())
+        if states:
+            active.append(f"{handler.name}={states}")
+    logger.info(
+        "TELEGRAM_UPDATE_PROCESSED update_id=%s active_conversations=%s",
+        getattr(update, "update_id", None),
+        active or "none",
+    )
+
+
+# گروه 99 بعد از گروه‌های معمول اجرا می‌شود و وضعیت نهایی مکالمه را ثبت می‌کند.
+app.add_handler(TypeHandler(Update, log_conversation_state_after_update), group=99)
+
+
 def main():
     """نقطه‌ی شروع ربات؛ ساخت دیتابیس فقط هنگام اجرای واقعی انجام می‌شود."""
     create_tables()
