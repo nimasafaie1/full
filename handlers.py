@@ -392,6 +392,15 @@ def _record_checkout_cart_events(user_id, user_data, event_type, cycle=None):
     return inserted
 
 
+def _positive_count(value):
+    """تبدیل تعداد صفحات/نسخه به عدد مثبت؛ برخلاف _positive_int مقدار عددی را نگه می‌دارد."""
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        return 0
+    return parsed if parsed > 0 else 0
+
+
 def _calculate_current_cart_prices(cart):
     """قیمت روز همه اقلام سبد را محاسبه می‌کند؛ تا تأیید اطلاع‌رسانی هیچ تغییری اعمال نمی‌شود."""
     if not isinstance(cart, list) or not cart:
@@ -423,12 +432,12 @@ def _calculate_current_cart_prices(cart):
             exam = get_exam(item.get("exam_id"))
             if not exam:
                 return False, [], f"آزمون «{item.get('chapter') or 'بدون عنوان'}» دیگر در آرشیو موجود نیست."
-            question_pages = _positive_int(exam.get("question_pages"))
+            question_pages = _positive_count(exam.get("question_pages"))
             answer_included = "پاسخنامه" in (item.get("chapter") or "")
-            answer_pages = _positive_int(exam.get("answer_pages")) if answer_included else 0
+            answer_pages = _positive_count(exam.get("answer_pages")) if answer_included else 0
             if not question_pages or (answer_included and not answer_pages):
                 return False, [], f"اطلاعات صفحات آزمون «{item.get('chapter') or 'بدون عنوان'}» کامل نیست."
-            quantity = max(1, _positive_int(item.get("quantity")) or 1)
+            quantity = max(1, _positive_count(item.get("quantity")) or 1)
             side = "پشت‌ورو"
             per_page = get_exam_print_price_per_page(side)
             units = math.ceil(question_pages / 2) + math.ceil(answer_pages / 2)
@@ -447,7 +456,7 @@ def _calculate_current_cart_prices(cart):
             })
 
         elif item_type == "custom":
-            pages = _positive_int(item.get("pages"))
+            pages = _positive_count(item.get("pages"))
             print_type = item.get("print_type") or ""
             try:
                 color, side = print_type.split(" - ", 1)
