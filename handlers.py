@@ -2831,6 +2831,12 @@ async def receive_receipt(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if _checkout_is_expired(context.user_data):
         context.user_data["payment_prompt_expired"] = True
+        if not context.user_data.get("payment_prompt_notified"):
+            context.user_data["payment_prompt_notified"] = True
+            _record_checkout_cart_events(
+                update.effective_user.id, context.user_data, "payment_prompt_expired",
+                cycle=context.user_data.get("payment_prompt_cycle"),
+            )
         await update.message.reply_text(
             "⏰ مهلت ارسال فیش این سفارش تمام شده است. برای ادامه، دکمهٔ زیر را بزنید.",
             reply_markup=InlineKeyboardMarkup([[
