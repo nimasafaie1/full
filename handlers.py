@@ -2814,6 +2814,10 @@ async def receive_receipt(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return restart_state
 
     if getattr(update.message, "text", None) == BACK_BUTTON:
+        # با خروج از مرحله‌ی انتظار فیش، تایمر پرداخت متوقف می‌شود.
+        for key in ("payment_prompt_started_at", "payment_prompt_expires_at",
+                    "payment_prompt_expired", "payment_prompt_notified"):
+            context.user_data.pop(key, None)
         await update.message.reply_text(
             "☎️ لطفاً شماره تماس خودتون رو دوباره ارسال کنید:",
             reply_markup=restart_keyboard()
