@@ -167,6 +167,7 @@ from jobs import (
     daily_report,
     check_unconfirmed_payments,
     cleanup_orphan_orders,
+    checkout_draft_maintenance,
 )
 
 
@@ -356,7 +357,10 @@ order_conv = ConversationHandler(
         CHOOSING_DELIVERY_LOCATION: [MessageHandler(filters.TEXT & ~filters.COMMAND, choose_delivery_location)],
         WAITING_ADDRESS: [MessageHandler(filters.TEXT & ~filters.COMMAND, receive_address)],
         WAITING_PHONE: [MessageHandler(filters.TEXT & ~filters.COMMAND, receive_phone)],
-        WAITING_RECEIPT: [MessageHandler(filters.ALL & ~filters.COMMAND, receive_receipt)],
+        WAITING_RECEIPT: [
+            CallbackQueryHandler(resume_checkout, pattern=r"^checkout_resume$"),
+            MessageHandler(filters.ALL & ~filters.COMMAND, receive_receipt),
+        ],
     },
     fallbacks=[
         CommandHandler("start", restart_order),
@@ -647,6 +651,10 @@ if app.job_queue is not None:
     # قدیمی‌تر از ۷۲ ساعت. سفارش‌های ۲ و ۳ هرگز حذف نمی‌شوند.
     # توجه: به‌صورت پیش‌فرض در حالت dry-run است (ORPHAN_CLEANUP_DRY_RUN).
     app.job_queue.run_repeating(cleanup_orphan_orders, interval=6 * 3600, first=300)
+
+    # مهلت ۶۰ دقیقه‌ای فیش و پاک‌سازی سبدهای بدون رسید پس از ۷ روز.
+    # فقط user_data مربوط به پیش‌فاکتور بررسی می‌شود؛ سفارش/پرداخت واقعی حذف نمی‌شود.
+    app.job_queue.run_repeating(checkout_draft_maintenance, interval=60, first=10)
 else:
     print(
         "⚠️ JobQueue در دسترس نیست — برای فعال شدن بک‌آپ خودکار/گزارش روزانه/"
