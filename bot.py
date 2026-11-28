@@ -14,6 +14,7 @@ from telegram.ext import (
     CallbackQueryHandler,
     ConversationHandler,
     MessageHandler,
+    TypeHandler,
     filters,
 )
 from telegram.request import HTTPXRequest
@@ -210,6 +211,21 @@ except ImportError:
     HAS_PERSISTENCE = False
 
 app = builder.build()
+
+
+async def log_incoming_update(update, context):
+    """ثبت دریافت آپدیت بدون ذخیره متن پیام یا اطلاعات شخصی کاربر."""
+    message = getattr(update, "effective_message", None)
+    logger.info(
+        "TELEGRAM_UPDATE_RECEIVED update_id=%s message_id=%s chat_type=%s",
+        getattr(update, "update_id", None),
+        getattr(message, "message_id", None),
+        getattr(getattr(update, "effective_chat", None), "type", None),
+    )
+
+
+# گروه منفی فقط برای مشاهده‌ی ورود آپدیت است و پردازش عادی گروه‌های بعدی را متوقف نمی‌کند.
+app.add_handler(TypeHandler(Update, log_incoming_update), group=-1)
 
 async def reply_to_unhandled_private_text(update, context):
     """هیچ متن خصوصیِ بی‌هندلر نباید بی‌پاسخ بماند."""
