@@ -270,3 +270,95 @@ async def cleanup_orphan_orders(context):
         await context.bot.send_message(chat_id=GROUP_ID, text="\n".join(lines))
     except Exception as exc:
         logger.error("ارسال گزارش پاک‌سازی به گروه ناموفق بود: %s: %s", type(exc).__name__, exc)
+
+
+# ---------------------------------------------------------------------------
+# مهلت پرداخت و پاک‌سازی سبدهای رهاشده (بدون دست‌زدن به سفارش/پرداخت واقعی)
+# ---------------------------------------------------------------------------
+
+PAYMENT_PROMPT_TIMEOUT_SECONDS = 60 * 60
+ABANDONED_DRAFT_TTL_SECONDS = 7 * 24 * 60 * 60
+CHECKOUT_RESUME_CALLBACK = "checkout_resume"
+
+
+async def checkout_draft_maintenance(context):
+    """انقضای مهلت فیش و حذف محدود سبدهای بدون رسید پس از ۷ روز عدم بازگشت."""
+    now = datetime.now().timestamp()
+    try:
+        user_data_map = context.application.user_data
+    except Exception:
+        logger.exception("خواندن user_data برای مدیریت پیش‌فاکتور ناموفق بود")
+        return
+
+    for user_id, data in list(user_data_map.items()):
+        if not isinstance(data, dict):
+            continue
+        cart = data.get("cart")
+        checkout = data.get("checkout")
+        if not isinstance(cart, list) or not cart or not isinstance(checkout, dict):
+            continue
+
+        # اگر رسید قبلاً سفارش واقعی ساخته، این سبد دیگر پیش‌فاکتور نیست و محافظت می‌شود.
+        if data.get("receipt_order_id") is not None:
+            continue
+
+        last_activity = float(data.get("draft_last_activity_at") or data.get("draft_created_at") or 0)
+        if last_activity and now - last_activity >= ABANDONED_DRAFT_TTL_SECONDS:
+            for key in (
+                "order", "cart", "checkout", "payment_prompt_started_at",
+                "payment_prompt_expires_at", "payment_prompt_expired",
+                "payment_prompt_notified", "payment_prompt_cycle",
+                "draft_created_at", "draft_last_activity_at",
+            ):
+                data.pop(key, None)
+            logger.info("سبد پرداخت‌نشده کاربر %s پس از ۷ روز عدم بازگشت پاک شد", user_id)
+            try:
+                await context.bot.send_message(
+                    chat_id=user_id,
+                    text="سبد سفارش قبلی به‌دلیل عدم ادامه تا ۷ روز نگه‌داری نشد. هر زمان خواستید می‌توانید سفارش جدیدی ثبت کنید.",
+                )
+            except Exception as exc:
+                logger.warning("اطلاع‌رسانی پاک‌سازی سبد کاربر %s ناموفق بود: %s", user_id, exc)
+            continue
+
+        expires_at = data.get("payment_prompt_expires_at")
+        if not expires_at or now < float(expires_at) or data.get("payment_prompt_notified"):
+            continue
+
+        data["payment_prompt_expired"] = True
+        data["payment_prompt_notified"] = True
+        try:
+            from database import record_analytics_event
+            base_session = data.get("analytics_session_id") or str(user_id)
+            cycle = data.get("payment_prompt_cycle", 1)
+            session_id = f"{base_session}:{cycle}"
+            for index, item in enumerate(cart):
+                if not isinstance(item, dict):
+                    continue
+                item_type = item.get("type")
+                section = ("exam" if item_type == "exam" else
+                           "booklet" if item_type in ("jozve", "nazari") else
+                           "custom" if item_type == "custom" else "other")
+                record_analytics_event(
+                    telegram_id=user_id, session_id=session_id,
+                    event_type="payment_prompt_expired", section=section,
+                    teacher=item.get("teacher"), provider=item.get("provider"),
+                    grade=item.get("grade"), subject=item.get("subject"),
+                    item_key=item.get("exam_date") or item.get("chapter") or item.get("file_name"),
+                    item_id=item.get("exam_id"), item_index=index,
+                    amount=item.get("price") or 0,
+                )
+        except Exception:
+            logger.exception("ثبت رویداد انقضای پرداخت کاربر %s ناموفق بود", user_id)
+
+        try:
+            from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+            await context.bot.send_message(
+                chat_id=user_id,
+                text="⏰ مهلت ۶۰ دقیقه‌ای ارسال فیش این سفارش تمام شد. اگر هنوز قصد تکمیل سفارش را دارید، می‌توانید سبد قبلی را ادامه دهید.",
+                reply_markup=InlineKeyboardMarkup([[
+                    InlineKeyboardButton("ادامه سفارش قبلی", callback_data=CHECKOUT_RESUME_CALLBACK)
+                ]]),
+            )
+        except Exception as exc:
+            logger.warning("ارسال پیام انقضای پرداخت به کاربر %s ناموفق بود: %s", user_id, exc)
