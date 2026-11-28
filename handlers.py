@@ -420,13 +420,7 @@ async def _send_payment_prompt(message, context, resumed=False, user_id=None):
     from config import CARD_NUMBER, CARD_HOLDER
 
     user_data = context.user_data
-    now = datetime.now().timestamp()
-    user_data["payment_prompt_started_at"] = now
-    user_data["payment_prompt_expires_at"] = now + PAYMENT_PROMPT_TIMEOUT_SECONDS
-    user_data["payment_prompt_expired"] = False
-    user_data["payment_prompt_notified"] = False
-    user_data["draft_last_activity_at"] = now
-    user_data.setdefault("draft_created_at", now)
+    user_data.setdefault("draft_created_at", datetime.now().timestamp())
     cycle = int(user_data.get("payment_prompt_cycle", 0)) + 1
     user_data["payment_prompt_cycle"] = cycle
     if user_id is None:
