@@ -280,16 +280,6 @@ app.add_handler(
 app.add_handler(CallbackQueryHandler(handle_payment_callback, pattern=r"^pay:"))
 app.add_handler(CallbackQueryHandler(handle_fulfillment_callback, pattern=r"^fulfill:"))
 
-# دکمه شروع مجدد باید مستقل از state مکالمه کار کند؛ چون ممکن است کاربر
-# پس از منقضی‌شدن/پاک‌شدن state هنوز در منوی قبلی باشد.
-app.add_handler(
-    MessageHandler(
-        filters.ChatType.PRIVATE & filters.Regex(f"^{re.escape(RESTART_BUTTON)}$"),
-        restart_order,
-    )
-)
-
-
 # ---------------------------------------------------------------------------
 # ثبت‌نام کاربر جدید
 # ---------------------------------------------------------------------------
@@ -317,6 +307,10 @@ teacher_regex = "^(" + "|".join(re.escape(teacher_label(t)) for t in TEACHERS) +
 
 order_conv = ConversationHandler(
     entry_points=[
+        MessageHandler(
+            filters.ChatType.PRIVATE & filters.Regex(f"^{re.escape(RESTART_BUTTON)}$"),
+            restart_order,
+        ),
         MessageHandler(filters.ChatType.PRIVATE & filters.Regex(teacher_regex), start_order_flow),
         MessageHandler(filters.ChatType.PRIVATE & filters.Regex(f"^{re.escape(CUSTOM_FILE_BUTTON)}$"), start_order_flow),
         MessageHandler(filters.ChatType.PRIVATE & filters.Regex(f"^{re.escape(EXAMS_BUTTON)}$"), start_order_flow),
@@ -366,7 +360,13 @@ order_conv = ConversationHandler(
         WAITING_PHONE: [MessageHandler(filters.TEXT & ~filters.COMMAND, receive_phone)],
         WAITING_RECEIPT: [MessageHandler(filters.ALL & ~filters.COMMAND, receive_receipt)],
     },
-    fallbacks=[CommandHandler("cancel", cancel)],
+    fallbacks=[
+        CommandHandler("cancel", cancel),
+        MessageHandler(
+            filters.ChatType.PRIVATE & filters.Regex(f"^{re.escape(RESTART_BUTTON)}$"),
+            restart_order,
+        ),
+    ],
     name="order_conv",
     persistent=HAS_PERSISTENCE,
 )
@@ -379,7 +379,13 @@ resubmit_conv = ConversationHandler(
     states={
         WAITING_RESUBMITTED_RECEIPT: [MessageHandler(filters.ALL & ~filters.COMMAND, receive_resubmitted_receipt)],
     },
-    fallbacks=[CommandHandler("cancel", cancel)],
+    fallbacks=[
+        CommandHandler("cancel", cancel),
+        MessageHandler(
+            filters.ChatType.PRIVATE & filters.Regex(f"^{re.escape(RESTART_BUTTON)}$"),
+            restart_order,
+        ),
+    ],
     name="resubmit_conv",
     persistent=HAS_PERSISTENCE,
 )
