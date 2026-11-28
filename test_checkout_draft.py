@@ -170,6 +170,27 @@ class CheckoutDraftTests(unittest.TestCase):
         self.assertEqual(data["analytics_session_id"], "keep-me")
         send_message.assert_awaited_once()
 
+    def test_receipt_in_progress_is_not_expired_or_cleaned(self):
+        now = time.time()
+        data = {
+            "cart": [{"price": 100}],
+            "checkout": {"price": 100},
+            "receipt_processing_at": now - 10,
+            "payment_prompt_expires_at": now - 1,
+            "payment_prompt_notified": False,
+            "draft_created_at": now - 100,
+            "draft_last_activity_at": now - 100,
+        }
+        send_message = AsyncMock()
+        context = SimpleNamespace(
+            application=SimpleNamespace(user_data={123: data}),
+            bot=SimpleNamespace(send_message=send_message),
+        )
+        asyncio.run(jobs.checkout_draft_maintenance(context))
+        self.assertIn("cart", data)
+        self.assertFalse(data.get("payment_prompt_notified", False))
+        send_message.assert_not_awaited()
+
     def test_real_order_draft_is_never_cleaned(self):
         now = time.time()
         data = {
