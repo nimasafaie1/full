@@ -460,7 +460,13 @@ async def _send_payment_prompt(message, context, resumed=False, user_id=None):
             "بعد از واریز، لطفاً عکس فیش/رسید واریزی رو همین‌جا ارسال کنید.\n"
             "⏰ مهلت ارسال رسید: ۶۰ دقیقه"
         )
-    await message.reply_text(text, reply_markup=restart_keyboard())
+    try:
+        await message.reply_text(text, reply_markup=restart_keyboard())
+    except Exception:
+        for key in ("payment_prompt_started_at", "payment_prompt_expires_at",
+                    "payment_prompt_expired", "payment_prompt_notified"):
+            user_data.pop(key, None)
+        raise
 
 
 async def resume_checkout(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -2840,6 +2846,7 @@ async def receive_receipt(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if not checkout:
         # داده‌ی لازم برای ثبت سفارش نیست (مثلاً گفتگو از قبل ری‌استارت شده)
+        context.user_data.pop("receipt_processing_at", None)
         await _safe_reply_text(
             update,
             "اطلاعات سفارش در دسترس نیست. لطفاً دوباره از ابتدا سفارشتون رو ثبت کنید.",
@@ -2953,7 +2960,7 @@ async def receive_receipt(update: Update, context: ContextTypes.DEFAULT_TYPE):
 def _clear_receipt_data(context: ContextTypes.DEFAULT_TYPE):
     for key in (
         "order", "cart", "checkout", "receipt_order_id", "receipt_processing_at",
-        "receipt_processing_at", "payment_prompt_started_at", "payment_prompt_expires_at",
+        "payment_prompt_started_at", "payment_prompt_expires_at",
         "payment_prompt_expired", "payment_prompt_notified",
         "payment_prompt_cycle", "draft_created_at", "draft_last_activity_at",
     ):
