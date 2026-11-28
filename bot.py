@@ -458,45 +458,45 @@ def sanitize_persistence_file(filepath, allowed_states, backup_suffix="_pre_repa
 
     هیچ خطایی نباید اجرای ربات را متوقف کند.
     """
-    # PicklePersistence در حالت پیش‌فرض هر بخش را در فایل جداگانه نگه می‌دارد.
-    # فایل مکالمه‌ها پسوند _conversations دارد؛ فایل پایه به‌تنهایی دیتای مکالمه نیست.
-    conversations_path = f"{filepath}_conversations"
-    if not os.path.exists(conversations_path):
+    # در PTB 22.8 مقدار پیش‌فرض single_file=True است؛ همه داده‌ها از جمله
+    # conversations در یک pickle و زیر کلید conversations ذخیره می‌شوند.
+    if not os.path.exists(filepath):
         return []
 
     try:
-        with open(conversations_path, "rb") as fh:
-            conversations = pickle.load(fh)
+        with open(filepath, "rb") as fh:
+            data = pickle.load(fh)
     except Exception as exc:
-        print(f"⚠️ خواندن مکالمه‌های ذخیره‌شده ناموفق بود (نادیده گرفته شد): {type(exc).__name__}")
+        print(f"⚠️ خواندن حافظه‌ی دائمی ناموفق بود (نادیده گرفته شد): {type(exc).__name__}")
         return []
 
-    if not isinstance(conversations, dict):
+    if not isinstance(data, dict) or not isinstance(data.get("conversations"), dict):
         return []
 
     cleaned, removed = sanitize_pickled_conversations(
-        conversations, allowed_states
+        data["conversations"], allowed_states, user_data=data.get("user_data")
     )
 
     if not removed:
         return []
 
-    backup = f"{conversations_path}{backup_suffix}.bak"
+    data["conversations"] = cleaned
+
+    backup = f"{filepath}{backup_suffix}.bak"
     try:
-        shutil.copy2(conversations_path, backup)
+        shutil.copy2(filepath, backup)
     except OSError as exc:
-        print(f"⚠️ بک‌آپ گرفتن از مکالمه‌ها ناموفق بود: {type(exc).__name__}")
+        print(f"⚠️ بک‌آپ گرفتن از حافظه‌ی دائمی ناموفق بود: {type(exc).__name__}")
         return []
 
     try:
-        temporary_path = f"{conversations_path}.tmp"
+        temporary_path = f"{filepath}.tmp"
         with open(temporary_path, "wb") as fh:
-            pickle.dump(cleaned, fh, protocol=pickle.HIGHEST_PROTOCOL)
-        os.replace(temporary_path, conversations_path)
+            pickle.dump(data, fh, protocol=pickle.HIGHEST_PROTOCOL)
+        os.replace(temporary_path, filepath)
     except Exception as exc:
-        print(f"⚠️ ذخیره‌ی مکالمه‌های پاک‌سازی‌شده ناموفق بود: {type(exc).__name__}")
+        print(f"⚠️ ذخیره‌ی حافظه‌ی دائمی ناموفق بود: {type(exc).__name__}")
         return []
-
     for name, key, state in removed:
         user_part = key[-1] if isinstance(key, tuple) and key else "?"
         print(f"🧹 conversation گیرکرده پاک شد: {name} | user={user_part} | state={state}")
@@ -517,7 +517,7 @@ def _collect_allowed_states() -> dict:
 
 # پیش از ساخت اپلیکیشن، حافظه‌ی دائمی از conversation های نامعتبر پاک می‌شود.
 # حالت‌های معتبر (سفارش در جریان، در انتظار فیش) حذف نمی‌شوند.
-if os.path.exists(f"{PERSISTENCE_FILE}_conversations"):
+if os.path.exists(PERSISTENCE_FILE):
     sanitize_persistence_file(PERSISTENCE_FILE, _collect_allowed_states())
 
 
