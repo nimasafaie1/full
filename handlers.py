@@ -3729,6 +3729,39 @@ async def cmd_analytics(update: Update, context: ContextTypes.DEFAULT_TYPE):
     else:
         lines.append("• هنوز آزمونی انتخاب نشده است.")
 
+    lines.extend(["", "🛒 قیف پرداخت و سبدهای رهاشده"])
+    if report.get("checkout_funnel"):
+        for row in report["checkout_funnel"]:
+            section = section_names.get(row["section"], row["section"])
+            prompts = row.get("payment_prompt_sessions", 0)
+            receipts = row.get("receipt_submitted_sessions", 0)
+            prompt_rate = (100.0 * receipts / prompts) if prompts else 0.0
+            resumed = row.get("resumed_sessions", 0)
+            resumed_receipts = row.get("resumed_receipt_sessions", 0)
+            lines.append(
+                f"• {section}: شروع checkout {row.get('checkout_started_sessions', 0)} | "
+                f"نمایش پرداخت {prompts} | انقضا {row.get('expired_sessions', 0)} | "
+                f"بازگشت {resumed} | دریافت فیش {receipts} ({prompt_rate:.1f}٪ از نمایش پرداخت) | "
+                f"فیش پس از بازگشت {resumed_receipts} | رهاشده {row.get('abandoned_sessions', 0)}"
+            )
+    else:
+        lines.append("• هنوز رویداد پرداختی برای این بازه ثبت نشده است.")
+
+    lines.extend(["", "📦 سبدهای رهاشده به تفکیک محصول"])
+    if report.get("abandoned_checkouts_by_product"):
+        for row in report["abandoned_checkouts_by_product"][:15]:
+            section = section_names.get(row["section"], row["section"])
+            detail = " / ".join(str(value) for value in (
+                row.get("teacher") or row.get("provider"),
+                row.get("grade"), row.get("subject"), row.get("item_key")
+            ) if value)
+            lines.append(
+                f"• {section} — {detail or 'محصول نامشخص'}: "
+                f"{row['abandoned_sessions']} سبد رهاشده"
+            )
+    else:
+        lines.append("• سبد رهاشده‌ای در این بازه ثبت نشده است.")
+
     lines.extend(["", "💰 سفارش و پرداخت تأییدشده"])
     if report["sales"]:
         for row in report["sales"]:
