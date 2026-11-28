@@ -318,7 +318,7 @@ async def checkout_draft_maintenance(context):
             try:
                 await context.bot.send_message(
                     chat_id=user_id,
-                    text="سبد سفارش قبلی به‌دلیل عدم ادامه تا ۷ روز نگه‌داری نشد. هر زمان خواستید می‌توانید سفارش جدیدی ثبت کنید.",
+                    text="سبد سفارش قبلی به‌دلیل ۷ روز عدم بازگشت پاک شد. برای شروع سفارش جدید /start را بفرستید.",
                 )
             except Exception as exc:
                 logger.warning("اطلاع‌رسانی پاک‌سازی سبد کاربر %s ناموفق بود: %s", user_id, exc)
