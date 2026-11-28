@@ -2970,7 +2970,7 @@ async def receive_receipt(update: Update, context: ContextTypes.DEFAULT_TYPE):
 def _clear_receipt_data(context: ContextTypes.DEFAULT_TYPE):
     for key in (
         "order", "cart", "checkout", "receipt_order_id", "receipt_processing_at",
-        "receipt_processing_at", "payment_prompt_started_at", "payment_prompt_expires_at",
+        "payment_prompt_started_at", "payment_prompt_expires_at",
         "payment_prompt_expired", "payment_prompt_notified",
         "payment_prompt_cycle", "draft_created_at", "draft_last_activity_at",
     ):
@@ -2984,7 +2984,7 @@ async def cancel(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data.pop("resubmit_order_id", None)
     context.user_data.pop("resubmit_payment_id", None)
     for key in (
-        "payment_prompt_started_at", "payment_prompt_expires_at",
+        "receipt_processing_at", "payment_prompt_started_at", "payment_prompt_expires_at",
         "payment_prompt_expired", "payment_prompt_notified",
         "payment_prompt_cycle", "draft_created_at", "draft_last_activity_at",
     ):
