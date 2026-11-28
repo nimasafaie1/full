@@ -432,15 +432,6 @@ async def _send_payment_prompt(message, context, resumed=False, user_id=None):
     if user_id is None:
         user = getattr(message, "from_user", None)
         user_id = getattr(user, "id", None)
-    if user_id is not None:
-        _record_checkout_cart_events(
-            user_id, user_data, "payment_prompt_shown", cycle=cycle
-        )
-        if resumed:
-            _record_checkout_cart_events(
-                user_id, user_data, "checkout_resumed", cycle=cycle
-            )
-
     checkout = user_data.get("checkout") or {}
     if not CARD_NUMBER:
         text = (
@@ -467,6 +458,22 @@ async def _send_payment_prompt(message, context, resumed=False, user_id=None):
                     "payment_prompt_expired", "payment_prompt_notified"):
             user_data.pop(key, None)
         raise
+
+    # فقط پس از ارسال موفق، مهلت و رویداد «نمایش اطلاعات پرداخت» ثبت می‌شود.
+    now = datetime.now().timestamp()
+    user_data["payment_prompt_started_at"] = now
+    user_data["payment_prompt_expires_at"] = now + PAYMENT_PROMPT_TIMEOUT_SECONDS
+    user_data["payment_prompt_expired"] = False
+    user_data["payment_prompt_notified"] = False
+    user_data["draft_last_activity_at"] = now
+    if user_id is not None:
+        _record_checkout_cart_events(
+            user_id, user_data, "payment_prompt_shown", cycle=cycle
+        )
+        if resumed:
+            _record_checkout_cart_events(
+                user_id, user_data, "checkout_resumed", cycle=cycle
+            )
 
 
 async def resume_checkout(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -2960,7 +2967,7 @@ async def receive_receipt(update: Update, context: ContextTypes.DEFAULT_TYPE):
 def _clear_receipt_data(context: ContextTypes.DEFAULT_TYPE):
     for key in (
         "order", "cart", "checkout", "receipt_order_id", "receipt_processing_at",
-        "payment_prompt_started_at", "payment_prompt_expires_at",
+        "receipt_processing_at", "payment_prompt_started_at", "payment_prompt_expires_at",
         "payment_prompt_expired", "payment_prompt_notified",
         "payment_prompt_cycle", "draft_created_at", "draft_last_activity_at",
     ):
