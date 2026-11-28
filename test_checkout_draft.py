@@ -230,5 +230,121 @@ class CheckoutDraftTests(unittest.TestCase):
         send_message.assert_not_awaited()
 
 
+    def test_current_catalog_price_is_used_for_saved_jozve(self):
+        cart = [{
+            "type": "jozve", "teacher": "امامی", "grade": "دهم",
+            "chapter": "فصل ۱", "print_type": "سیاه‌وسفید", "price": 1_000_000,
+        }]
+        with patch.object(handlers, "get_jozve_price", return_value=1_500_000):
+            valid, updates, reason = handlers._calculate_current_cart_prices(cart)
+
+        self.assertTrue(valid)
+        self.assertIsNone(reason)
+        self.assertEqual(updates[0]["old_price"], 1_000_000)
+        self.assertEqual(updates[0]["new_price"], 1_500_000)
+        self.assertEqual(cart[0]["price"], 1_000_000)  # محاسبه به‌تنهایی سبد را تغییر نمی‌دهد.
+
+    def test_current_catalog_price_for_nazari_and_custom_items(self):
+        cart = [
+            {"type": "nazari", "chapter": "جزوه گسسته", "grade": "دهم", "price": 600_000},
+            {"type": "custom", "file_name": "sample.pdf", "pages": 10,
+             "print_type": "سیاه‌وسفید - پشت‌ورو", "binding": "منگنه", "price": 30_000},
+        ]
+        with patch.object(handlers, "get_nazari_booklet_price", return_value=700_000), \
+             patch.object(handlers, "get_custom_print_price", return_value=8_000), \
+             patch.object(handlers, "get_binding_options", return_value=[("منگنه", 0), ("بدون صحافی", 0)]):
+            valid, updates, reason = handlers._calculate_current_cart_prices(cart)
+
+        self.assertTrue(valid)
+        self.assertIsNone(reason)
+        self.assertEqual([entry["new_price"] for entry in updates], [700_000, 40_000])
+
+    def test_exam_resume_recalculates_current_page_count_and_price(self):
+        cart = [{
+            "type": "exam", "exam_id": 12, "teacher": "قلمچی", "grade": "دهم",
+            "chapter": "ریاضی - مهر + پاسخنامه", "print_type": "سیاه‌وسفید - پشت‌ورو",
+            "quantity": 2, "pages": 10, "price": 70_000,
+        }]
+        current_exam = {
+            "id": 12, "provider": "قلمچی", "grade": "دهم", "subject": "ریاضی",
+            "exam_date": "مهر", "question_pages": 8, "answer_pages": 4,
+        }
+        with patch.object(handlers, "get_exam", return_value=current_exam), \
+             patch.object(handlers, "get_exam_print_price_per_page", return_value=7_000):
+            valid, updates, reason = handlers._calculate_current_cart_prices(cart)
+
+        self.assertTrue(valid)
+        self.assertIsNone(reason)
+        self.assertEqual(updates[0]["new_price"], 84_000)
+        self.assertEqual(updates[0]["extra"]["pages"], 12)
+
+    def test_resume_sends_price_notice_before_new_payment_prompt(self):
+        now = time.time()
+        item = {
+            "type": "jozve", "teacher": "امامی", "grade": "دهم",
+            "chapter": "فصل ۱", "print_type": "سیاه‌وسفید", "price": 1_000_000,
+        }
+        user_data = {
+            "cart": [item],
+            "checkout": {"base_price": 1_000_000, "discount_amount": 0,
+                         "discount_code": None, "delivery": "تحویل حضوری", "delivery_fee": 0},
+            "draft_created_at": now, "draft_last_activity_at": now,
+        }
+        events = []
+
+        async def reply_text_side_effect(text, **kwargs):
+            events.append(("notice", text))
+
+        async def prompt_side_effect(*args, **kwargs):
+            events.append(("prompt", None))
+
+        query = SimpleNamespace(
+            from_user=SimpleNamespace(id=123),
+            message=SimpleNamespace(reply_text=AsyncMock(side_effect=reply_text_side_effect)),
+            answer=AsyncMock(),
+        )
+        update = SimpleNamespace(callback_query=query)
+        context = SimpleNamespace(user_data=user_data)
+
+        with patch.object(handlers, "get_jozve_price", return_value=1_500_000), \
+             patch.object(handlers, "_send_payment_prompt", new=AsyncMock(side_effect=prompt_side_effect)) as prompt:
+            state = asyncio.run(handlers.resume_checkout(update, context))
+
+        self.assertEqual(state, handlers.WAITING_RECEIPT)
+        self.assertEqual(item["price"], 1_500_000)
+        self.assertEqual(user_data["checkout"]["base_price"], 1_500_000)
+        self.assertEqual([kind for kind, _ in events], ["notice", "prompt"])
+        self.assertIn("۱٬۰۰۰٬۰۰۰", events[0][1].replace(",", "٬") if False else events[0][1])
+        self.assertIn("۱٬۵۰۰٬۰۰۰", events[0][1])
+        prompt.assert_awaited_once()
+
+    def test_failed_price_notice_does_not_apply_new_price_or_send_prompt(self):
+        now = time.time()
+        item = {
+            "type": "jozve", "teacher": "امامی", "grade": "دهم",
+            "chapter": "فصل ۱", "print_type": "سیاه‌وسفید", "price": 1_000_000,
+        }
+        user_data = {
+            "cart": [item],
+            "checkout": {"base_price": 1_000_000, "discount_amount": 0,
+                         "discount_code": None, "delivery": "تحویل حضوری", "delivery_fee": 0},
+            "draft_created_at": now, "draft_last_activity_at": now,
+        }
+        query = SimpleNamespace(
+            from_user=SimpleNamespace(id=123),
+            message=SimpleNamespace(reply_text=AsyncMock(side_effect=RuntimeError("send failed"))),
+            answer=AsyncMock(),
+        )
+        update = SimpleNamespace(callback_query=query)
+        context = SimpleNamespace(user_data=user_data)
+
+        with patch.object(handlers, "get_jozve_price", return_value=1_500_000), \
+             patch.object(handlers, "_send_payment_prompt", new=AsyncMock()) as prompt:
+            state = asyncio.run(handlers.resume_checkout(update, context))
+
+        self.assertEqual(state, handlers.WAITING_RECEIPT)
+        self.assertEqual(item["price"], 1_000_000)
+        prompt.assert_not_awaited()
+
 if __name__ == "__main__":
     unittest.main()
