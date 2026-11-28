@@ -357,7 +357,7 @@ def _record_checkout_cart_events(user_id, user_data, event_type, cycle=None):
     if not base_session:
         base_session = uuid.uuid4().hex
         user_data["analytics_session_id"] = base_session
-    session_id = f"{base_session}:{cycle}" if cycle is not None else base_session
+    session_id = base_session
     inserted = 0
     for index, item in enumerate(cart):
         if not isinstance(item, dict):
