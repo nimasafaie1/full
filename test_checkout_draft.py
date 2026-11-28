@@ -343,7 +343,7 @@ class CheckoutDraftTests(unittest.TestCase):
             valid, updates, reason = handlers._calculate_current_cart_prices(cart)
 
         self.assertFalse(valid)
-        self.assertIsNone(updates)
+        self.assertEqual(updates, [])
         self.assertIn("قیمت فعلی", reason)
         self.assertEqual(cart[0]["price"], 410_000)
         self.assertEqual(cart[1]["price"], 600_000)
