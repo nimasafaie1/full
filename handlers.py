@@ -465,6 +465,10 @@ def _item_line(item: dict) -> str:
     if quantity and quantity > 1:
         title += f" × {quantity}"
 
+    print_type = item.get("print_type")
+    if print_type:
+        title += f" — {print_type}"
+
     return f"• {title} — {format_price(item.get('price'))}"
 
 
@@ -2572,7 +2576,7 @@ async def _conversation_expired(update: Update, context: ContextTypes.DEFAULT_TY
         try:
             await message.reply_text(
                 "🔄 این مرحله از سفارش دیگه معتبر نیست و از دست رفته است.\n"
-                "برای شروع دوباره، دکمه‌ی «شروع سفارش جدید» را بزنید یا پیام "
+                f"برای شروع دوباره، دکمهٔ «{RESTART_BUTTON}» را بزنید یا پیام "
                 "/start را بفرستید.",
                 reply_markup=main_keyboard(),
             )
@@ -2884,9 +2888,11 @@ def _payment_fulfillment_keyboard(payment_id: int, delivery: str, ready: bool = 
     return InlineKeyboardMarkup([[button]])
 
 
-async def _notify_customer(context, chat_id, text):
+async def _notify_customer(context, chat_id, text, reply_markup=None):
     try:
-        await context.bot.send_message(chat_id=chat_id, text=text)
+        await context.bot.send_message(
+            chat_id=chat_id, text=text, reply_markup=reply_markup
+        )
         return True
     except Exception as exc:
         logger.warning("ارسال پیام مشتری ناموفق بود: %s", exc)
@@ -2925,9 +2931,16 @@ async def handle_payment_callback(update: Update, context: ContextTypes.DEFAULT_
         await query.answer("این دکمه به پیام رسید مربوط نیست.", show_alert=True)
         return
 
+    # Callback را پیش از عملیات دیتابیس/شبکه تأیید می‌کنیم تا منقضی نشود.
+    await query.answer()
+
     action = parts[1]
     order_id = _first_order_id(payment.get("order_id"))
-    order = get_order_by_id(order_id) if order_id is not None else None
+    order = (
+        get_order_by_id(order_id)
+        if action == "confirm" and order_id is not None
+        else None
+    )
 
     if action == "confirm":
         changed = confirm_payment(payment_id)
@@ -2957,7 +2970,6 @@ async def handle_payment_callback(update: Update, context: ContextTypes.DEFAULT_
         if next_keyboard is None:
             result += " روش تحویل سفارش شناسایی نشد؛ مرحله‌ی تحویل به‌صورت دکمه‌ای نمایش داده نشد."
         await query.message.reply_text(result)
-        await query.answer("پرداخت تأیید شد.")
         return
 
     if action == "reject":
@@ -2970,18 +2982,17 @@ async def handle_payment_callback(update: Update, context: ContextTypes.DEFAULT_
             logger.error("نمایش علت‌های رد پرداخت %s ناموفق بود: %s", payment_id, exc)
             await query.answer("نمایش علت‌ها ناموفق بود.", show_alert=True)
             return
-        await query.answer("علت رد فیش را انتخاب کنید.")
         return
 
     if action == "reason" and len(parts) == 4:
         reason_key = parts[3]
         reason_label = PAYMENT_REJECTION_REASONS.get(reason_key)
         if not reason_label:
-            await query.answer("علت انتخاب‌شده معتبر نیست.", show_alert=True)
+            await query.message.reply_text("علت انتخاب‌شده معتبر نیست.")
             return
         changed = reject_payment(payment_id, reason_label)
         if not changed:
-            await query.answer("این پرداخت قبلاً بررسی شده است.", show_alert=True)
+            await query.message.reply_text("این پرداخت قبلاً بررسی شده است.")
             return
 
         customer_text = _payment_rejection_customer_message(reason_key, order_id)
@@ -2994,7 +3005,7 @@ async def handle_payment_callback(update: Update, context: ContextTypes.DEFAULT_
                 )
             ]])
         notified = await _notify_customer(
-            context, payment["user_chat_id"], customer_text
+            context, payment["user_chat_id"], customer_text, reply_markup=markup
         )
         try:
             await query.edit_message_reply_markup(reply_markup=None)
@@ -3007,7 +3018,7 @@ async def handle_payment_callback(update: Update, context: ContextTypes.DEFAULT_
         await query.answer("رد فیش ثبت شد.")
         return
 
-    await query.answer()
+    await query.message.reply_text("عملیات ناشناخته است.")
 
 
 async def handle_fulfillment_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -3292,7 +3303,10 @@ async def receive_resubmitted_receipt(update: Update, context: ContextTypes.DEFA
     if items:
         lines.append("\n📦 آیتم‌های سفارش:")
         for item in items:
-            lines.append(f"• {item[2] or '-'} — {item[3] or '-'} — {item[4] or '-'}")
+            lines.append(
+                f"• {item[2] or '-'} — {item[3] or '-'} — {item[4] or '-'}"
+                f" — {item[5] or 'نوع چاپ ثبت نشده'}"
+            )
     lines.append("\n🔁 این فیش مربوط به همان سفارش قبلی است؛ سفارش جدید نسازید.")
     caption = "\n".join(lines)
 
