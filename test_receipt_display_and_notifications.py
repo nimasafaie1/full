@@ -74,5 +74,56 @@ class PaymentCallbackTests(unittest.TestCase):
         self.assertEqual(button.callback_data, "resubmit:5:10")
 
 
+class GroupReplyFallbackTests(unittest.TestCase):
+    def make_update(self, text, payment):
+        message = SimpleNamespace(
+            text=text,
+            reply_to_message=SimpleNamespace(message_id=payment["group_message_id"]),
+            reply_text=AsyncMock(),
+        )
+        return SimpleNamespace(
+            message=message,
+            effective_user=SimpleNamespace(id=123),
+        ), message
+
+    def test_reply_confirmation_accepts_hamza_spelling(self):
+        payment = {
+            "id": 21, "order_id": "8", "user_chat_id": 123,
+            "group_message_id": 801, "confirmed": 0, "rejected": 0,
+        }
+        update, message = self.make_update("تأیید پرداخت", payment)
+        send_message = AsyncMock()
+        context = SimpleNamespace(bot=SimpleNamespace(send_message=send_message))
+
+        with patch.object(handlers, "_require_admin", new=AsyncMock(return_value=True)), \\
+             patch("database.get_payment_by_group_message", return_value=payment), \\
+             patch("database.confirm_payment", return_value=True), \\
+             patch.object(handlers, "record_order_payment_analytics"):
+            asyncio.run(handlers.handle_group_confirmation(update, context))
+
+        send_message.assert_awaited_once()
+        self.assertIn("پرداخت شما تأیید شد.", send_message.await_args.kwargs["text"])
+        self.assertIn("\\nممنون", send_message.await_args.kwargs["text"])
+        message.reply_text.assert_awaited_once()
+
+    def test_reply_shipped_command_notifies_customer(self):
+        payment = {
+            "id": 22, "order_id": "9", "user_chat_id": 123,
+            "group_message_id": 802, "confirmed": 1, "rejected": 0,
+        }
+        update, message = self.make_update("ارسال شد", payment)
+        send_message = AsyncMock()
+        context = SimpleNamespace(bot=SimpleNamespace(send_message=send_message))
+
+        with patch.object(handlers, "_require_admin", new=AsyncMock(return_value=True)), \\
+             patch("database.get_payment_by_group_message", return_value=payment), \\
+             patch("database.mark_order_shipped", return_value=True):
+            asyncio.run(handlers.handle_group_confirmation(update, context))
+
+        send_message.assert_awaited_once()
+        self.assertIn("سفارش شما ارسال شد", send_message.await_args.kwargs["text"])
+        message.reply_text.assert_awaited_once()
+
+
 if __name__ == "__main__":
     unittest.main()
