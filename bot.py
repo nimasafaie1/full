@@ -620,7 +620,7 @@ else:
 def main():
     """نقطه‌ی شروع ربات؛ ساخت دیتابیس فقط هنگام اجرای واقعی انجام می‌شود."""
     create_tables()
-    print("🤖 ربات چاپ آلما فعال شد..."
+    print("🤖 ربات چاپ آلما فعال شد...")
 
     app.run_polling(
         drop_pending_updates=DROP_PENDING_UPDATES,
