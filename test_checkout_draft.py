@@ -50,7 +50,8 @@ class CheckoutDraftTests(unittest.TestCase):
 
     def test_resume_refreshes_prompt_and_uses_customer_id(self):
         user_data = {
-            "cart": [{"price": 300}],
+            "cart": [{"type": "jozve", "teacher": "امامی", "grade": "دهم",
+                      "chapter": "فصل ۱", "print_type": "سیاه‌وسفید", "price": 300}],
             "checkout": {"base_price": 300, "discount_amount": 0,
                          "delivery": "تحویل حضوری", "delivery_fee": 0},
             "draft_created_at": time.time(),
@@ -64,7 +65,8 @@ class CheckoutDraftTests(unittest.TestCase):
         update = SimpleNamespace(callback_query=query)
         context = SimpleNamespace(user_data=user_data)
 
-        with patch.object(handlers, "_send_payment_prompt", new=AsyncMock()) as send_prompt:
+        with patch.object(handlers, "get_jozve_price", return_value=300), \
+             patch.object(handlers, "_send_payment_prompt", new=AsyncMock()) as send_prompt:
             state = asyncio.run(handlers.resume_checkout(update, context))
 
         self.assertEqual(state, handlers.WAITING_RECEIPT)
