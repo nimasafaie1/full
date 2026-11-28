@@ -320,6 +320,34 @@ class CheckoutDraftTests(unittest.TestCase):
         self.assertIn("1٬500٬000", events[0][1])
         prompt.assert_awaited_once()
 
+    def test_unchanged_catalog_prices_do_not_send_a_change_notice(self):
+        cart = [{
+            "type": "jozve", "teacher": "امامی", "grade": "دهم",
+            "chapter": "فصل ۱", "print_type": "سیاه‌وسفید", "price": 410_000,
+        }]
+        with patch.object(handlers, "get_jozve_price", return_value=410_000):
+            valid, updates, reason = handlers._calculate_current_cart_prices(cart)
+
+        self.assertTrue(valid)
+        self.assertIsNone(reason)
+        self.assertIsNone(handlers._price_change_notice(updates))
+
+    def test_unavailable_item_blocks_all_repricing_without_partial_mutation(self):
+        cart = [
+            {"type": "jozve", "teacher": "امامی", "grade": "دهم",
+             "chapter": "فصل ۱", "print_type": "سیاه‌وسفید", "price": 410_000},
+            {"type": "nazari", "chapter": "جزوه حذف‌شده", "grade": "دهم", "price": 600_000},
+        ]
+        with patch.object(handlers, "get_jozve_price", return_value=500_000), \
+             patch.object(handlers, "get_nazari_booklet_price", return_value=None):
+            valid, updates, reason = handlers._calculate_current_cart_prices(cart)
+
+        self.assertFalse(valid)
+        self.assertIsNone(updates)
+        self.assertIn("قیمت فعلی", reason)
+        self.assertEqual(cart[0]["price"], 410_000)
+        self.assertEqual(cart[1]["price"], 600_000)
+
     def test_failed_price_notice_does_not_apply_new_price_or_send_prompt(self):
         now = time.time()
         item = {
