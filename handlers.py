@@ -2974,13 +2974,13 @@ async def handle_payment_callback(update: Update, context: ContextTypes.DEFAULT_
 
     if action == "reject":
         if payment.get("confirmed") or payment.get("rejected"):
-            await query.answer("این پرداخت قبلاً بررسی شده است.", show_alert=True)
+            await query.message.reply_text("این پرداخت قبلاً بررسی شده است.")
             return
         try:
             await query.edit_message_reply_markup(reply_markup=_payment_rejection_keyboard(payment_id))
         except Exception as exc:
             logger.error("نمایش علت‌های رد پرداخت %s ناموفق بود: %s", payment_id, exc)
-            await query.answer("نمایش علت‌ها ناموفق بود.", show_alert=True)
+            await query.message.reply_text("نمایش علت‌ها ناموفق بود.")
             return
         return
 
@@ -3015,7 +3015,6 @@ async def handle_payment_callback(update: Update, context: ContextTypes.DEFAULT_
         result = f"فیش سفارش #{order_id} رد شد؛ علت: {reason_label}."
         result += " پیام مشتری ارسال شد." if notified else " ⚠️ ارسال پیام به مشتری ناموفق بود."
         await query.message.reply_text(result)
-        await query.answer("رد فیش ثبت شد.")
         return
 
     await query.message.reply_text("عملیات ناشناخته است.")
