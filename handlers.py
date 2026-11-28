@@ -2818,6 +2818,7 @@ async def receive_receipt(update: Update, context: ContextTypes.DEFAULT_TYPE):
         for key in ("payment_prompt_started_at", "payment_prompt_expires_at",
                     "payment_prompt_expired", "payment_prompt_notified"):
             context.user_data.pop(key, None)
+        context.user_data["draft_last_activity_at"] = datetime.now().timestamp()
         await update.message.reply_text(
             "☎️ لطفاً شماره تماس خودتون رو دوباره ارسال کنید:",
             reply_markup=restart_keyboard()
