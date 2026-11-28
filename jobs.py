@@ -334,7 +334,7 @@ async def checkout_draft_maintenance(context):
             from database import record_analytics_event
             base_session = data.get("analytics_session_id") or str(user_id)
             cycle = data.get("payment_prompt_cycle", 1)
-            session_id = f"{base_session}:{cycle}"
+            session_id = base_session
             for index, item in enumerate(cart):
                 if not isinstance(item, dict):
                     continue
