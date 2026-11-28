@@ -7,6 +7,7 @@ import shutil
 import socket
 from datetime import time
 
+from telegram import Update
 from telegram.ext import (
     Application,
     CommandHandler,
@@ -210,6 +211,15 @@ except ImportError:
 
 app = builder.build()
 
+async def reply_to_unhandled_private_text(update, context):
+    """هیچ متن خصوصیِ بی‌هندلر نباید بی‌پاسخ بماند."""
+    message = getattr(update, "effective_message", None)
+    if message is not None:
+        await message.reply_text(
+            "متوجه این پیام نشدم. لطفاً از دکمه‌های منو استفاده کنید یا /start را بفرستید."
+        )
+
+
 
 # ---------------------------------------------------------------------------
 # مدیریت مراحل تحویل با ریپلای متنی؛ بررسی اولیه پرداخت با دکمه‌های خود پیام فیش
@@ -395,6 +405,15 @@ admin_booklet_conv = ConversationHandler(
     persistent=HAS_PERSISTENCE,
 )
 app.add_handler(admin_booklet_conv)
+
+# آخرین لایه‌ی محافظ: متن خصوصی‌ای که هیچ مکالمه‌ای آن را مصرف نکرده،
+# پاسخ راهنما می‌گیرد؛ این هندلر پیام‌های معتبر و دستورات را نمی‌رباید.
+app.add_handler(
+    MessageHandler(
+        filters.ChatType.PRIVATE & filters.TEXT & ~filters.COMMAND,
+        reply_to_unhandled_private_text,
+    )
+)
 
 # /cancel باید بیرون از مکالمه فعال هم پاسخ داشته باشد؛ مکالمه‌های فعال
 # ابتدا fallback اختصاصی خودشان را دریافت می‌کنند.
@@ -603,7 +622,10 @@ def main():
     create_tables()
     print("🤖 ربات چاپ آلما فعال شد..."
 
-    app.run_polling(drop_pending_updates=DROP_PENDING_UPDATES)
+    app.run_polling(
+        drop_pending_updates=DROP_PENDING_UPDATES,
+        allowed_updates=Update.ALL_TYPES,
+    )
 
 
 if __name__ == "__main__":
