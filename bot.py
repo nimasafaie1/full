@@ -111,6 +111,7 @@ from handlers import (
     receive_address,
     receive_phone,
     receive_receipt,
+    resume_checkout,
     cancel,
     handle_group_confirmation,
     handle_payment_callback,
