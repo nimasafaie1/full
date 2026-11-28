@@ -24,6 +24,8 @@ logging.basicConfig(
     level=logging.INFO,
 )
 
+logger = logging.getLogger(__name__)
+
 # کنسول ویندوز به‌صورت پیش‌فرض cp1252 است و چاپ متن فارسی/ایموجی باعث
 # UnicodeEncodeError و کرش شدن ربات می‌شد. خروجی را به UTF-8 تغییر می‌دهیم.
 import sys as _sys
