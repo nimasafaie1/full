@@ -2956,7 +2956,7 @@ async def handle_payment_callback(update: Update, context: ContextTypes.DEFAULT_
         notified = await _notify_customer(
             context,
             payment["user_chat_id"],
-            f"✅ پرداخت سفارش شماره #{order_id} تأیید شد.\\nممنون از خریدتون 🌸",
+            f"✅ پرداخت سفارش شماره #{order_id} تأیید شد.\nممنون از خریدتون 🌸",
         )
         delivery = order.get("delivery") if order else None
         next_keyboard = _payment_fulfillment_keyboard(payment_id, delivery)
@@ -3131,7 +3131,7 @@ async def handle_fulfillment_callback(update: Update, context: ContextTypes.DEFA
 # متن‌های ریپلای‌شونده در گروه برای مراحل تحویل. تأیید پرداخت نیز به‌عنوان
 # راه جایگزین دکمه، برای سازگاری با روال فعلی باقی می‌ماند.
 GROUP_CONFIRM_COMMANDS = (
-    "تایید", "تایید پرداخت", "آماده تحویل", "تحویل حضوری انجام شد", "ارسال شد"
+    "تایید", "تایید پرداخت", "تأیید", "تأیید پرداخت", "آماده تحویل", "تحویل حضوری انجام شد", "ارسال شد"
 )
 
 
