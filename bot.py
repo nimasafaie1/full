@@ -32,7 +32,7 @@ for _stream in (_sys.stdout, _sys.stderr):
     except (AttributeError, ValueError, OSError):
         pass
 
-from config import BOT_TOKEN, GROUP_ID, DROP_PENDING_UPDATES
+from config import BOT_TOKEN, GROUP_ID, DROP_PENDING_UPDATES, PERSISTENCE_FILE
 from database import create_tables
 from prices import TEACHERS
 from keyboards import teacher_label, CUSTOM_FILE_BUTTON, EXAMS_BUTTON
@@ -165,8 +165,6 @@ from jobs import (
 )
 
 
-# ساخت دیتابیس در صورت نبودن
-create_tables()
 
 
 # ---------------------------------------------------------------------------
@@ -203,7 +201,7 @@ builder = Application.builder().token(BOT_TOKEN)
 # --------------------------------------------------------------------------
 try:
     from telegram.ext import PicklePersistence
-    persistence = PicklePersistence(filepath="bot_persistence.pkl")
+    persistence = PicklePersistence(filepath=PERSISTENCE_FILE)
     builder = builder.persistence(persistence)
     HAS_PERSISTENCE = True
 except ImportError:
@@ -262,7 +260,7 @@ registration_conv = ConversationHandler(
     states={
         NAME: [MessageHandler(filters.TEXT & ~filters.COMMAND, get_name)]
     },
-    fallbacks=[],
+    fallbacks=[CommandHandler("start", start)],
     name="registration_conv",
     persistent=HAS_PERSISTENCE,
 )
@@ -398,6 +396,10 @@ admin_booklet_conv = ConversationHandler(
 )
 app.add_handler(admin_booklet_conv)
 
+# /cancel باید بیرون از مکالمه فعال هم پاسخ داشته باشد؛ مکالمه‌های فعال
+# ابتدا fallback اختصاصی خودشان را دریافت می‌کنند.
+app.add_handler(CommandHandler("cancel", cancel))
+
 
 # ---------------------------------------------------------------------------
 # پاک‌سازی خودکار conversation های گیرکرده در حافظه‌ی دائمی
@@ -456,39 +458,43 @@ def sanitize_persistence_file(filepath, allowed_states, backup_suffix="_pre_repa
 
     هیچ خطایی نباید اجرای ربات را متوقف کند.
     """
-    if not os.path.exists(filepath):
+    # PicklePersistence در حالت پیش‌فرض هر بخش را در فایل جداگانه نگه می‌دارد.
+    # فایل مکالمه‌ها پسوند _conversations دارد؛ فایل پایه به‌تنهایی دیتای مکالمه نیست.
+    conversations_path = f"{filepath}_conversations"
+    if not os.path.exists(conversations_path):
         return []
 
     try:
-        with open(filepath, "rb") as fh:
-            data = pickle.load(fh)
+        with open(conversations_path, "rb") as fh:
+            conversations = pickle.load(fh)
     except Exception as exc:
-        print(f"⚠️ خواندن حافظه‌ی دائمی ناموفق بود (نادیده گرفته شد): {type(exc).__name__}")
+        print(f"⚠️ خواندن مکالمه‌های ذخیره‌شده ناموفق بود (نادیده گرفته شد): {type(exc).__name__}")
         return []
 
-    if not isinstance(data, dict) or not isinstance(data.get("conversations"), dict):
+    if not isinstance(conversations, dict):
         return []
 
     cleaned, removed = sanitize_pickled_conversations(
-        data["conversations"], allowed_states, user_data=data.get("user_data")
+        conversations, allowed_states
     )
 
     if not removed:
         return []
 
-    data["conversations"] = cleaned
-
-    backup = f"{filepath}{backup_suffix}.bak"
+    backup = f"{conversations_path}{backup_suffix}.bak"
     try:
-        shutil.copy2(filepath, backup)
+        shutil.copy2(conversations_path, backup)
     except OSError as exc:
-        print(f"⚠️ بک‌آپ گرفتن از حافظه‌ی دائمی ناموفق بود: {type(exc).__name__}")
+        print(f"⚠️ بک‌آپ گرفتن از مکالمه‌ها ناموفق بود: {type(exc).__name__}")
+        return []
 
     try:
-        with open(filepath, "wb") as fh:
-            pickle.dump(data, fh)
+        temporary_path = f"{conversations_path}.tmp"
+        with open(temporary_path, "wb") as fh:
+            pickle.dump(cleaned, fh, protocol=pickle.HIGHEST_PROTOCOL)
+        os.replace(temporary_path, conversations_path)
     except Exception as exc:
-        print(f"⚠️ ذخیره‌ی حافظه‌ی دائمی ناموفق بود: {type(exc).__name__}")
+        print(f"⚠️ ذخیره‌ی مکالمه‌های پاک‌سازی‌شده ناموفق بود: {type(exc).__name__}")
         return []
 
     for name, key, state in removed:
@@ -511,8 +517,8 @@ def _collect_allowed_states() -> dict:
 
 # پیش از ساخت اپلیکیشن، حافظه‌ی دائمی از conversation های نامعتبر پاک می‌شود.
 # حالت‌های معتبر (سفارش در جریان، در انتظار فیش) حذف نمی‌شوند.
-if os.path.exists("bot_persistence.pkl"):
-    sanitize_persistence_file("bot_persistence.pkl", _collect_allowed_states())
+if os.path.exists(f"{PERSISTENCE_FILE}_conversations"):
+    sanitize_persistence_file(PERSISTENCE_FILE, _collect_allowed_states())
 
 
 # ---------------------------------------------------------------------------
@@ -593,9 +599,9 @@ else:
 
 
 def main():
-    """نقطه‌ی شروع ربات. جدا بودن این تابع باعث می‌شود ماژول قابل import باشد
-    (برای تست‌ها) و فقط اجرای مستقیم، polling را شروع کند."""
-    print("🤖 ربات چاپ آلما فعال شد...")
+    """نقطه‌ی شروع ربات؛ ساخت دیتابیس فقط هنگام اجرای واقعی انجام می‌شود."""
+    create_tables()
+    print("🤖 ربات چاپ آلما فعال شد..."
 
     app.run_polling(drop_pending_updates=DROP_PENDING_UPDATES)
 
