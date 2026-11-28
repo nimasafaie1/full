@@ -72,7 +72,7 @@ class CheckoutDraftTests(unittest.TestCase):
         send_prompt.assert_awaited_once_with(
             query.message, context, resumed=True, user_id=123
         )
-        self.assertIn("payment_prompt_cycle", user_data)
+        self.assertEqual(user_data["checkout"]["price"], 300)
 
     def test_expired_receipt_is_not_registered_as_order(self):
         message = SimpleNamespace(
@@ -120,7 +120,7 @@ class CheckoutDraftTests(unittest.TestCase):
         self.assertEqual(record.call_args_list[0].kwargs["session_id"], "session-a:2")
         self.assertEqual(record.call_args_list[0].kwargs["section"], "booklet")
         self.assertEqual(record.call_args_list[1].kwargs["section"], "exam")
-        self.assertIsNone(record.call_args_list[0].kwargs["order_id"])
+        self.assertNotIn("order_id", record.call_args_list[0].kwargs)
 
     def test_maintenance_notifies_once_when_prompt_expires(self):
         now = time.time()
