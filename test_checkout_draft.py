@@ -74,6 +74,20 @@ class CheckoutDraftTests(unittest.TestCase):
         )
         self.assertEqual(user_data["checkout"]["price"], 300)
 
+    def test_back_from_receipt_stops_payment_deadline(self):
+        message = SimpleNamespace(text=handlers.BACK_BUTTON, reply_text=AsyncMock())
+        update = SimpleNamespace(message=message)
+        context = SimpleNamespace(user_data={
+            "payment_prompt_started_at": time.time() - 10,
+            "payment_prompt_expires_at": time.time() + 100,
+            "payment_prompt_expired": False,
+            "payment_prompt_notified": False,
+        })
+        state = asyncio.run(handlers.receive_receipt(update, context))
+        self.assertEqual(state, handlers.WAITING_PHONE)
+        self.assertNotIn("payment_prompt_expires_at", context.user_data)
+        message.reply_text.assert_awaited_once()
+
     def test_expired_receipt_is_not_registered_as_order(self):
         message = SimpleNamespace(
             text=None, photo=[SimpleNamespace(file_id="receipt-file")],
