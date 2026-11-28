@@ -103,11 +103,14 @@ class CheckoutDraftTests(unittest.TestCase):
             "payment_prompt_expires_at": time.time() - 1,
         })
 
-        with patch.object(handlers, "save_order_with_items") as save_order:
+        with patch.object(handlers, "save_order_with_items") as save_order, \
+             patch.object(handlers, "_record_checkout_cart_events") as track_expired:
             state = asyncio.run(handlers.receive_receipt(update, context))
 
         self.assertEqual(state, handlers.WAITING_RECEIPT)
         save_order.assert_not_called()
+        track_expired.assert_called_once()
+        self.assertTrue(context.user_data["payment_prompt_notified"])
         message.reply_text.assert_awaited_once()
         markup = message.reply_text.await_args.kwargs["reply_markup"]
         self.assertEqual(
