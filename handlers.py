@@ -362,6 +362,10 @@ def _record_checkout_cart_events(user_id, user_data, event_type, cycle=None):
     for index, item in enumerate(cart):
         if not isinstance(item, dict):
             continue
+        # تضمین می‌کند رویدادهای checkout و order_created برای هر آیتم
+        # در یک session تحلیلی باقی بمانند.
+        if not item.get("_analytics_session_id"):
+            item["_analytics_session_id"] = base_session
         item_type = item.get("type")
         section = ("exam" if item_type == "exam" else
                    "booklet" if item_type in ("jozve", "nazari") else
