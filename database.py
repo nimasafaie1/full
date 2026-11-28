@@ -1,9 +1,10 @@
+import os
 import sqlite3
 import re
 from pathlib import Path
 from datetime import datetime, timedelta
 
-DB_NAME = str(Path(__file__).resolve().with_name("orders.db"))
+DB_NAME = os.environ.get("CHAPALMA_DB_NAME") or str(Path(__file__).resolve().with_name("orders.db"))
 
 # Persian month name to number mapping
 _PERSIAN_MONTHS = {
