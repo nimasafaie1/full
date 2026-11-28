@@ -301,11 +301,14 @@ async def checkout_draft_maintenance(context):
         # اگر رسید قبلاً سفارش واقعی ساخته، این سبد دیگر پیش‌فاکتور نیست و محافظت می‌شود.
         if data.get("receipt_order_id") is not None:
             continue
+        processing_at = float(data.get("receipt_processing_at") or 0)
+        if processing_at and now - processing_at < 300:
+            continue
 
         last_activity = float(data.get("draft_last_activity_at") or data.get("draft_created_at") or 0)
         if last_activity and now - last_activity >= ABANDONED_DRAFT_TTL_SECONDS:
             for key in (
-                "order", "cart", "checkout", "payment_prompt_started_at",
+                "order", "cart", "checkout", "receipt_processing_at", "payment_prompt_started_at",
                 "payment_prompt_expires_at", "payment_prompt_expired",
                 "payment_prompt_notified", "payment_prompt_cycle",
                 "draft_created_at", "draft_last_activity_at",
