@@ -416,7 +416,7 @@ def _refresh_checkout_amounts(user_data):
     return True, discount_was_removed
 
 
-async def _send_payment_prompt(message, context, resumed=False):
+async def _send_payment_prompt(message, context, resumed=False, user_id=None):
     from config import CARD_NUMBER, CARD_HOLDER
 
     user_data = context.user_data
@@ -429,8 +429,9 @@ async def _send_payment_prompt(message, context, resumed=False):
     user_data.setdefault("draft_created_at", now)
     cycle = int(user_data.get("payment_prompt_cycle", 0)) + 1
     user_data["payment_prompt_cycle"] = cycle
-    user = getattr(message, "from_user", None)
-    user_id = getattr(user, "id", None)
+    if user_id is None:
+        user = getattr(message, "from_user", None)
+        user_id = getattr(user, "id", None)
     if user_id is not None:
         _record_checkout_cart_events(
             user_id, user_data, "payment_prompt_shown", cycle=cycle
@@ -452,7 +453,7 @@ async def _send_payment_prompt(message, context, resumed=False):
         card_line = f"به نام: {CARD_HOLDER}\n" if CARD_HOLDER else ""
         intro = "🔄 ادامه سفارش قبلی\n\n" if resumed else "✅ اطلاعات سفارش شما ثبت شد.\n\n"
         text = (
-            intro
+            intro +
             f"💳 لطفاً مبلغ نهایی {format_price(checkout.get('price'))} رو به شماره کارت زیر واریز کنید:\n\n"
             f"{CARD_NUMBER}\n"
             f"{card_line}\n"
@@ -494,7 +495,7 @@ async def resume_checkout(update: Update, context: ContextTypes.DEFAULT_TYPE):
         _clear_receipt_data(context)
         return ConversationHandler.END
 
-    await _send_payment_prompt(query.message, context, resumed=True)
+    await _send_payment_prompt(query.message, context, resumed=True, user_id=query.from_user.id)
     if discount_removed:
         await query.message.reply_text(
             "⚠️ کد تخفیف قبلی دیگر معتبر نیست؛ مبلغ سفارش بدون آن محاسبه شد."
@@ -2556,7 +2557,7 @@ async def receive_phone(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     update_user_phone(user.id, phone)
 
-    await _send_payment_prompt(update.message, context)
+    await _send_payment_prompt(update.message, context, user_id=update.effective_user.id)
     return WAITING_RECEIPT
 
 
