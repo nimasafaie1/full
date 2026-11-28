@@ -103,7 +103,7 @@ class GroupReplyFallbackTests(unittest.TestCase):
 
         send_message.assert_awaited_once()
         self.assertIn("پرداخت شما تأیید شد.", send_message.await_args.kwargs["text"])
-        self.assertIn("\\nممنون", send_message.await_args.kwargs["text"])
+        self.assertIn("\nممنون", send_message.await_args.kwargs["text"])
         message.reply_text.assert_awaited_once()
 
     def test_reply_shipped_command_notifies_customer(self):
