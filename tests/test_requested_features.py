@@ -1,5 +1,6 @@
 import asyncio
 import os
+import ast
 import tempfile
 import unittest
 from pathlib import Path
@@ -125,6 +126,70 @@ class RequestedFeatureTests(unittest.TestCase):
             )
             self.assertEqual(set(shipped), {"packing_slip", "shipping_label"})
 
+    def test_a6_documents_embed_configured_logo(self):
+        from PIL import Image as PILImage
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as output:
+            logo_path = str(Path(output) / "chapalma-logo.png")
+            PILImage.new("RGB", (48, 24), "white").save(logo_path)
+            pdf_dir = str(Path(output) / "pdfs")
+            with patch.dict(os.environ, {"CHAPALMA_LOGO_PATH": logo_path}):
+                docs = create_order_documents(
+                    order_id=103,
+                    customer_name="کاربر آزمایشی",
+                    phone="09120000000",
+                    items=[{"chapter": "فصل ۱", "quantity": 1}],
+                    delivery="تحویل حضوری",
+                    address=None,
+                    output_dir=pdf_dir,
+                )
+            pdf_bytes = Path(docs["packing_slip"]).read_bytes()
+            self.assertIn(b"/Subtype /Image", pdf_bytes)
+
+    def test_exam_channel_file_is_copied_with_inline_print_button(self):
+        from unittest.mock import patch
+
+        message = SimpleNamespace(
+            document=SimpleNamespace(file_id="file-1", file_unique_id="unique-1"),
+            chat_id=-100123,
+            message_id=456,
+        )
+        update = SimpleNamespace(channel_post=message, effective_message=message)
+        bot = SimpleNamespace(copy_message=AsyncMock())
+        context = SimpleNamespace(bot=bot)
+
+        with patch("database.get_exam_by_question_file", return_value={"id": 77}):
+            asyncio.run(handlers.attach_exam_print_button_to_channel_post(update, context))
+
+        bot.copy_message.assert_awaited_once()
+        kwargs = bot.copy_message.await_args.kwargs
+        self.assertEqual(kwargs["chat_id"], -100123)
+        self.assertEqual(kwargs["from_chat_id"], -100123)
+        self.assertEqual(kwargs["message_id"], 456)
+        button = kwargs["reply_markup"].inline_keyboard[0][0]
+        self.assertEqual(button.text, "🖨 پرینت این فایل")
+        self.assertEqual(button.callback_data, "channel_print_exam:77")
+
+    def test_emami_chemistry_collection_is_fourth_independent_button(self):
+        import keyboards
+
+        keyboard = keyboards.chapter_keyboard("دوازدهم", "امامی")
+        labels = [row[0] for row in keyboard.keyboard]
+        self.assertEqual(labels[3], keyboards.EMAMI_CHEMISTRY_COLLECTION_BUTTON)
+        self.assertNotEqual(labels[3], labels[0])
+
+    def test_emami_upload_conversation_is_in_persistence_allowlist(self):
+        source = (Path(__file__).resolve().parents[1] / "bot.py").read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        function = next(
+            node for node in tree.body
+            if isinstance(node, ast.FunctionDef) and node.name == "_collect_allowed_states"
+        )
+        returned = next(node for node in ast.walk(function) if isinstance(node, ast.Dict))
+        keys = [key.value for key in returned.keys if isinstance(key, ast.Constant)]
+        self.assertIn("emami_collection_conv", keys)
+
     def test_payment_prompt_timeout_remains_sixty_minutes(self):
         self.assertEqual(handlers.PAYMENT_PROMPT_TIMEOUT_SECONDS, 60 * 60)
         self.assertEqual(JOB_PAYMENT_TIMEOUT, 60 * 60)
@@ -191,11 +256,19 @@ class DraftCancellationTests(unittest.IsolatedAsyncioTestCase):
         result = await handlers.cancel_incomplete_checkout(update, context)
 
         self.assertEqual(result, handlers.ConversationHandler.END)
+        # First click only asks for confirmation; it must not clear the draft.
+        self.assertIn("cart", user_data)
+        self.assertIn("checkout", user_data)
+        message.reply_text.assert_awaited_once()
+
+        query.data = "checkout_cancel_confirm:7"
+        await handlers.cancel_incomplete_checkout(update, context)
+
         self.assertNotIn("cart", user_data)
         self.assertNotIn("checkout", user_data)
         self.assertEqual(user_data["checkout_generation"], 7)
         self.assertEqual(user_data["user_profile"], {"full_name": "Keep me"})
-        message.reply_text.assert_awaited_once()
+        self.assertEqual(message.reply_text.await_count, 2)
 
     async def test_cancel_refuses_when_a_real_order_receipt_exists(self):
         message = SimpleNamespace(
