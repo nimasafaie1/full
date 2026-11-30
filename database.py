@@ -1163,6 +1163,19 @@ def claim_checkout_reminder(telegram_id: int, cycle: int) -> bool:
         conn.close()
 
 
+def release_checkout_reminder(telegram_id: int, cycle: int) -> None:
+    """Release a reminder claim only when Telegram explicitly reports a send failure."""
+    conn = connect()
+    try:
+        conn.execute(
+            "DELETE FROM checkout_reminder_notifications WHERE telegram_id = ? AND cycle = ?",
+            (telegram_id, cycle),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
 def save_emami_chemistry_collection(file_id, pages, uploaded_by=None):
     """Replace the single approved Emami grade-12 chemistry collection PDF."""
     if not file_id or not isinstance(pages, int) or pages <= 0:
