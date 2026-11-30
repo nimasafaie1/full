@@ -218,12 +218,15 @@ builder = Application.builder().token(BOT_TOKEN)
 # --------------------------------------------------------------------------
 try:
     from telegram.ext import PicklePersistence
-    persistence = PicklePersistence(filepath=PERSISTENCE_FILE)
+    persistence = PicklePersistence(filepath=PERSISTENCE_FILE, update_interval=5)
     builder = builder.persistence(persistence)
     HAS_PERSISTENCE = True
-except ImportError:
-    print("⚠️ PicklePersistence در دسترس نیست؛ ربات بدون حافظه‌ی دائمی اجرا میشه.")
-    HAS_PERSISTENCE = False
+except ImportError as exc:
+    # Persistent user_data is required for safe checkout continuation and
+    # one-time reminder semantics; silently running without it is unsafe.
+    raise RuntimeError(
+        "PicklePersistence is required. Install the declared python-telegram-bot dependency."
+    ) from exc
 
 app = builder.build()
 
