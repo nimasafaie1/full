@@ -112,6 +112,7 @@ from handlers import (
     receive_phone,
     receive_receipt,
     resume_checkout,
+    cancel_incomplete_checkout,
     cancel,
     handle_group_confirmation,
     handle_payment_callback,
@@ -378,6 +379,11 @@ order_conv = ConversationHandler(
 # این هندلر باید قبل از order_conv ثبت شود تا callback در هر دو حالت دریافت شود.
 app.add_handler(
     CallbackQueryHandler(resume_checkout, pattern=r"^checkout_resume(?::\d+)?$")
+)
+
+# لغو امن پیش‌فاکتور منقضی؛ مستقل از سفارش‌ها و پرداخت‌های ثبت‌شده.
+app.add_handler(
+    CallbackQueryHandler(cancel_incomplete_checkout, pattern=r"^checkout_cancel:\d+$")
 )
 
 app.add_handler(order_conv)
