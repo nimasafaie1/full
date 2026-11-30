@@ -7,12 +7,14 @@ import shutil
 import socket
 from datetime import time
 
+from telegram import Update
 from telegram.ext import (
     Application,
     CommandHandler,
     CallbackQueryHandler,
     ConversationHandler,
     MessageHandler,
+    TypeHandler,
     filters,
 )
 from telegram.request import HTTPXRequest
@@ -21,6 +23,8 @@ logging.basicConfig(
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
     level=logging.INFO,
 )
+
+logger = logging.getLogger(__name__)
 
 # کنسول ویندوز به‌صورت پیش‌فرض cp1252 است و چاپ متن فارسی/ایموجی باعث
 # UnicodeEncodeError و کرش شدن ربات می‌شد. خروجی را به UTF-8 تغییر می‌دهیم.
@@ -32,10 +36,10 @@ for _stream in (_sys.stdout, _sys.stderr):
     except (AttributeError, ValueError, OSError):
         pass
 
-from config import BOT_TOKEN, GROUP_ID, DROP_PENDING_UPDATES
+from config import BOT_TOKEN, GROUP_ID, DROP_PENDING_UPDATES, PERSISTENCE_FILE
 from database import create_tables
 from prices import TEACHERS
-from keyboards import teacher_label, CUSTOM_FILE_BUTTON, EXAMS_BUTTON
+from keyboards import teacher_label, CUSTOM_FILE_BUTTON, EXAMS_BUTTON, RESTART_BUTTON
 from states import (
     NAME,
     CHOOSING_GRADE,
@@ -89,6 +93,7 @@ from states import (
 )
 from handlers import (
     start,
+    restart_order,
     get_name,
     start_order_flow,
     error_handler,
@@ -106,6 +111,7 @@ from handlers import (
     receive_address,
     receive_phone,
     receive_receipt,
+    resume_checkout,
     cancel,
     handle_group_confirmation,
     handle_payment_callback,
@@ -162,11 +168,10 @@ from jobs import (
     daily_report,
     check_unconfirmed_payments,
     cleanup_orphan_orders,
+    checkout_draft_maintenance,
 )
 
 
-# ساخت دیتابیس در صورت نبودن
-create_tables()
 
 
 # ---------------------------------------------------------------------------
@@ -203,7 +208,7 @@ builder = Application.builder().token(BOT_TOKEN)
 # --------------------------------------------------------------------------
 try:
     from telegram.ext import PicklePersistence
-    persistence = PicklePersistence(filepath="bot_persistence.pkl")
+    persistence = PicklePersistence(filepath=PERSISTENCE_FILE)
     builder = builder.persistence(persistence)
     HAS_PERSISTENCE = True
 except ImportError:
@@ -211,6 +216,30 @@ except ImportError:
     HAS_PERSISTENCE = False
 
 app = builder.build()
+
+
+async def log_incoming_update(update, context):
+    """ثبت دریافت آپدیت بدون ذخیره متن پیام یا اطلاعات شخصی کاربر."""
+    message = getattr(update, "effective_message", None)
+    logger.info(
+        "TELEGRAM_UPDATE_RECEIVED update_id=%s message_id=%s chat_type=%s",
+        getattr(update, "update_id", None),
+        getattr(message, "message_id", None),
+        getattr(getattr(update, "effective_chat", None), "type", None),
+    )
+
+
+# گروه منفی فقط برای مشاهده‌ی ورود آپدیت است و پردازش عادی گروه‌های بعدی را متوقف نمی‌کند.
+app.add_handler(TypeHandler(Update, log_incoming_update), group=-1)
+
+async def reply_to_unhandled_private_text(update, context):
+    """هیچ متن خصوصیِ بی‌هندلر نباید بی‌پاسخ بماند."""
+    message = getattr(update, "effective_message", None)
+    if message is not None:
+        await message.reply_text(
+            "متوجه این پیام نشدم. لطفاً از دکمه‌های منو استفاده کنید یا /start را بفرستید."
+        )
+
 
 
 # ---------------------------------------------------------------------------
@@ -253,7 +282,6 @@ app.add_handler(
 app.add_handler(CallbackQueryHandler(handle_payment_callback, pattern=r"^pay:"))
 app.add_handler(CallbackQueryHandler(handle_fulfillment_callback, pattern=r"^fulfill:"))
 
-
 # ---------------------------------------------------------------------------
 # ثبت‌نام کاربر جدید
 # ---------------------------------------------------------------------------
@@ -262,12 +290,10 @@ registration_conv = ConversationHandler(
     states={
         NAME: [MessageHandler(filters.TEXT & ~filters.COMMAND, get_name)]
     },
-    fallbacks=[],
+    fallbacks=[CommandHandler("start", start)],
     name="registration_conv",
     persistent=HAS_PERSISTENCE,
 )
-app.add_handler(registration_conv)
-
 # ---------------------------------------------------------------------------
 # سفارش (جزوه آماده یا جزوه دلخواه) تا پرداخت
 #
@@ -281,6 +307,10 @@ teacher_regex = "^(" + "|".join(re.escape(teacher_label(t)) for t in TEACHERS) +
 
 order_conv = ConversationHandler(
     entry_points=[
+        MessageHandler(
+            filters.ChatType.PRIVATE & filters.Regex(f"^{re.escape(RESTART_BUTTON)}$"),
+            restart_order,
+        ),
         MessageHandler(filters.ChatType.PRIVATE & filters.Regex(teacher_regex), start_order_flow),
         MessageHandler(filters.ChatType.PRIVATE & filters.Regex(f"^{re.escape(CUSTOM_FILE_BUTTON)}$"), start_order_flow),
         MessageHandler(filters.ChatType.PRIVATE & filters.Regex(f"^{re.escape(EXAMS_BUTTON)}$"), start_order_flow),
@@ -328,12 +358,28 @@ order_conv = ConversationHandler(
         CHOOSING_DELIVERY_LOCATION: [MessageHandler(filters.TEXT & ~filters.COMMAND, choose_delivery_location)],
         WAITING_ADDRESS: [MessageHandler(filters.TEXT & ~filters.COMMAND, receive_address)],
         WAITING_PHONE: [MessageHandler(filters.TEXT & ~filters.COMMAND, receive_phone)],
-        WAITING_RECEIPT: [MessageHandler(filters.ALL & ~filters.COMMAND, receive_receipt)],
+        WAITING_RECEIPT: [
+            MessageHandler(filters.ALL & ~filters.COMMAND, receive_receipt),
+        ],
     },
-    fallbacks=[CommandHandler("cancel", cancel)],
+    fallbacks=[
+        CommandHandler("start", restart_order),
+        CommandHandler("cancel", cancel),
+        MessageHandler(
+            filters.ChatType.PRIVATE & filters.Regex(f"^{re.escape(RESTART_BUTTON)}$"),
+            restart_order,
+        ),
+    ],
     name="order_conv",
     persistent=HAS_PERSISTENCE,
 )
+# دکمهٔ ادامهٔ سبد باید مستقل از وضعیت ConversationHandler کار کند؛
+# چون پس از ری‌استارت/پاک‌سازی وضعیت مکالمه ممکن است دیگر WAITING_RECEIPT فعال نباشد.
+# این هندلر باید قبل از order_conv ثبت شود تا callback در هر دو حالت دریافت شود.
+app.add_handler(
+    CallbackQueryHandler(resume_checkout, pattern=r"^checkout_resume$")
+)
+
 app.add_handler(order_conv)
 
 # مسیر مستقل ارسال مجدد فیش؛ فقط با دکمه‌ای که پس از رد فیش برای همان مشتری
@@ -343,11 +389,22 @@ resubmit_conv = ConversationHandler(
     states={
         WAITING_RESUBMITTED_RECEIPT: [MessageHandler(filters.ALL & ~filters.COMMAND, receive_resubmitted_receipt)],
     },
-    fallbacks=[CommandHandler("cancel", cancel)],
+    fallbacks=[
+        CommandHandler("start", restart_order),
+        CommandHandler("cancel", cancel),
+        MessageHandler(
+            filters.ChatType.PRIVATE & filters.Regex(f"^{re.escape(RESTART_BUTTON)}$"),
+            restart_order,
+        ),
+    ],
     name="resubmit_conv",
     persistent=HAS_PERSISTENCE,
 )
 app.add_handler(resubmit_conv)
+
+# registration_conv بعد از order/resubmit ثبت می‌شود تا /start در گفتگوی
+# فعال ابتدا به fallback همان گفتگو برسد و state قبلی را واقعاً خاتمه دهد.
+app.add_handler(registration_conv)
 
 
 # ---------------------------------------------------------------------------
@@ -397,6 +454,19 @@ admin_booklet_conv = ConversationHandler(
     persistent=HAS_PERSISTENCE,
 )
 app.add_handler(admin_booklet_conv)
+
+# آخرین لایه‌ی محافظ: متن خصوصی‌ای که هیچ مکالمه‌ای آن را مصرف نکرده،
+# پاسخ راهنما می‌گیرد؛ این هندلر پیام‌های معتبر و دستورات را نمی‌رباید.
+app.add_handler(
+    MessageHandler(
+        filters.ChatType.PRIVATE & filters.TEXT & ~filters.COMMAND,
+        reply_to_unhandled_private_text,
+    )
+)
+
+# /cancel باید بیرون از مکالمه فعال هم پاسخ داشته باشد؛ مکالمه‌های فعال
+# ابتدا fallback اختصاصی خودشان را دریافت می‌کنند.
+app.add_handler(CommandHandler("cancel", cancel))
 
 
 # ---------------------------------------------------------------------------
@@ -456,6 +526,8 @@ def sanitize_persistence_file(filepath, allowed_states, backup_suffix="_pre_repa
 
     هیچ خطایی نباید اجرای ربات را متوقف کند.
     """
+    # در PTB 22.8 مقدار پیش‌فرض single_file=True است؛ همه داده‌ها از جمله
+    # conversations در یک pickle و زیر کلید conversations ذخیره می‌شوند.
     if not os.path.exists(filepath):
         return []
 
@@ -483,14 +555,16 @@ def sanitize_persistence_file(filepath, allowed_states, backup_suffix="_pre_repa
         shutil.copy2(filepath, backup)
     except OSError as exc:
         print(f"⚠️ بک‌آپ گرفتن از حافظه‌ی دائمی ناموفق بود: {type(exc).__name__}")
+        return []
 
     try:
-        with open(filepath, "wb") as fh:
-            pickle.dump(data, fh)
+        temporary_path = f"{filepath}.tmp"
+        with open(temporary_path, "wb") as fh:
+            pickle.dump(data, fh, protocol=pickle.HIGHEST_PROTOCOL)
+        os.replace(temporary_path, filepath)
     except Exception as exc:
         print(f"⚠️ ذخیره‌ی حافظه‌ی دائمی ناموفق بود: {type(exc).__name__}")
         return []
-
     for name, key, state in removed:
         user_part = key[-1] if isinstance(key, tuple) and key else "?"
         print(f"🧹 conversation گیرکرده پاک شد: {name} | user={user_part} | state={state}")
@@ -511,8 +585,8 @@ def _collect_allowed_states() -> dict:
 
 # پیش از ساخت اپلیکیشن، حافظه‌ی دائمی از conversation های نامعتبر پاک می‌شود.
 # حالت‌های معتبر (سفارش در جریان، در انتظار فیش) حذف نمی‌شوند.
-if os.path.exists("bot_persistence.pkl"):
-    sanitize_persistence_file("bot_persistence.pkl", _collect_allowed_states())
+if os.path.exists(PERSISTENCE_FILE):
+    sanitize_persistence_file(PERSISTENCE_FILE, _collect_allowed_states())
 
 
 # ---------------------------------------------------------------------------
@@ -584,6 +658,10 @@ if app.job_queue is not None:
     # قدیمی‌تر از ۷۲ ساعت. سفارش‌های ۲ و ۳ هرگز حذف نمی‌شوند.
     # توجه: به‌صورت پیش‌فرض در حالت dry-run است (ORPHAN_CLEANUP_DRY_RUN).
     app.job_queue.run_repeating(cleanup_orphan_orders, interval=6 * 3600, first=300)
+
+    # مهلت ۶۰ دقیقه‌ای فیش و پاک‌سازی سبدهای بدون رسید پس از ۷ روز.
+    # فقط user_data مربوط به پیش‌فاکتور بررسی می‌شود؛ سفارش/پرداخت واقعی حذف نمی‌شود.
+    app.job_queue.run_repeating(checkout_draft_maintenance, interval=60, first=10)
 else:
     print(
         "⚠️ JobQueue در دسترس نیست — برای فعال شدن بک‌آپ خودکار/گزارش روزانه/"
@@ -592,12 +670,39 @@ else:
     )
 
 
+async def log_conversation_state_after_update(update, context):
+    """ثبت وضعیت مکالمه‌ها پس از پردازش آپدیت، بدون شناسه یا متن کاربر."""
+    active = []
+    for handler in (
+        registration_conv,
+        order_conv,
+        resubmit_conv,
+        admin_exam_conv,
+        admin_booklet_conv,
+    ):
+        states = list(getattr(handler, "_conversations", {}).values())
+        if states:
+            active.append(f"{handler.name}={states}")
+    logger.info(
+        "TELEGRAM_UPDATE_PROCESSED update_id=%s active_conversations=%s",
+        getattr(update, "update_id", None),
+        active or "none",
+    )
+
+
+# گروه 99 بعد از گروه‌های معمول اجرا می‌شود و وضعیت نهایی مکالمه را ثبت می‌کند.
+app.add_handler(TypeHandler(Update, log_conversation_state_after_update), group=99)
+
+
 def main():
-    """نقطه‌ی شروع ربات. جدا بودن این تابع باعث می‌شود ماژول قابل import باشد
-    (برای تست‌ها) و فقط اجرای مستقیم، polling را شروع کند."""
+    """نقطه‌ی شروع ربات؛ ساخت دیتابیس فقط هنگام اجرای واقعی انجام می‌شود."""
+    create_tables()
     print("🤖 ربات چاپ آلما فعال شد...")
 
-    app.run_polling(drop_pending_updates=DROP_PENDING_UPDATES)
+    app.run_polling(
+        drop_pending_updates=DROP_PENDING_UPDATES,
+        allowed_updates=Update.ALL_TYPES,
+    )
 
 
 if __name__ == "__main__":

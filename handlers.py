@@ -164,6 +164,8 @@ from database import (
 from prices import (
     CHAPTERS,
     get_jozve_price,
+    get_nazari_booklet_price,
+    get_binding_options,
     format_price,
     get_custom_print_price,
     get_delivery_fee,
@@ -332,6 +334,354 @@ def _track_analytics(update, context, event_type, section, **fields):
         logger.exception("ثبت رویداد تحلیلی ناموفق بود: %s", event_type)
         return False
 
+# ---------------------------------------------------------------------------
+# مهلت پرداخت برای سبدهای بدون رسید (بدون ساخت سفارش/پرداخت موقت)
+# ---------------------------------------------------------------------------
+PAYMENT_PROMPT_TIMEOUT_SECONDS = 60 * 60
+ABANDONED_DRAFT_TTL_SECONDS = 7 * 24 * 60 * 60
+CHECKOUT_RESUME_CALLBACK = "checkout_resume"
+
+
+def _checkout_is_expired(user_data, now=None):
+    expires_at = user_data.get("payment_prompt_expires_at")
+    if not expires_at:
+        return False
+    now = now if now is not None else datetime.now().timestamp()
+    return now >= float(expires_at)
+
+
+def _record_checkout_cart_events(user_id, user_data, event_type, cycle=None):
+    """ثبت رویداد برای هر آیتم سبد؛ بدون ساخت order/payment یا شناسه سفارش."""
+    cart = user_data.get("cart")
+    if not isinstance(cart, list):
+        return 0
+    base_session = user_data.get("analytics_session_id")
+    if not base_session:
+        base_session = uuid.uuid4().hex
+        user_data["analytics_session_id"] = base_session
+    session_id = base_session
+    inserted = 0
+    for index, item in enumerate(cart):
+        if not isinstance(item, dict):
+            continue
+        # تضمین می‌کند رویدادهای checkout و order_created برای هر آیتم
+        # در یک session تحلیلی باقی بمانند.
+        if not item.get("_analytics_session_id"):
+            item["_analytics_session_id"] = base_session
+        item_type = item.get("type")
+        section = ("exam" if item_type == "exam" else
+                   "booklet" if item_type in ("jozve", "nazari") else
+                   "custom" if item_type == "custom" else "other")
+        try:
+            inserted += bool(record_analytics_event(
+                telegram_id=user_id,
+                session_id=session_id,
+                event_type=event_type,
+                section=section,
+                teacher=item.get("teacher"),
+                provider=item.get("provider"),
+                grade=item.get("grade"),
+                subject=item.get("subject"),
+                item_key=item.get("exam_date") or item.get("chapter") or item.get("file_name"),
+                item_id=item.get("exam_id"),
+                item_index=index,
+                amount=item.get("price") or 0,
+            ))
+        except Exception:
+            logger.exception("ثبت رویداد checkout برای کاربر %s ناموفق بود", user_id)
+    return inserted
+
+
+def _positive_count(value):
+    """تبدیل تعداد صفحات/نسخه به عدد مثبت؛ برخلاف _positive_int مقدار عددی را نگه می‌دارد."""
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        return 0
+    return parsed if parsed > 0 else 0
+
+
+def _calculate_current_cart_prices(cart):
+    """قیمت روز همه اقلام سبد را محاسبه می‌کند؛ تا تأیید اطلاع‌رسانی هیچ تغییری اعمال نمی‌شود."""
+    if not isinstance(cart, list) or not cart:
+        return False, [], "سبد خرید خالی است."
+
+    updates = []
+    for item in cart:
+        if not isinstance(item, dict):
+            return False, [], "اطلاعات یکی از اقلام سبد معتبر نیست."
+
+        item_type = item.get("type")
+        new_price = None
+        extra = {}
+
+        if item_type == "jozve":
+            color = item.get("print_type")
+            if color not in ("رنگی", "سیاه‌وسفید"):
+                return False, [], "نوع چاپ یکی از جزوه‌ها مشخص نیست."
+            new_price = get_jozve_price(
+                item.get("teacher"), item.get("grade"), item.get("chapter"), color
+            )
+
+        elif item_type == "nazari":
+            new_price = get_nazari_booklet_price(
+                item.get("chapter"), item.get("grade")
+            )
+
+        elif item_type == "exam":
+            exam = get_exam(item.get("exam_id"))
+            if not exam:
+                return False, [], f"آزمون «{item.get('chapter') or 'بدون عنوان'}» دیگر در آرشیو موجود نیست."
+            question_pages = _positive_count(exam.get("question_pages"))
+            answer_included = "پاسخنامه" in (item.get("chapter") or "")
+            answer_pages = _positive_count(exam.get("answer_pages")) if answer_included else 0
+            if not question_pages or (answer_included and not answer_pages):
+                return False, [], f"اطلاعات صفحات آزمون «{item.get('chapter') or 'بدون عنوان'}» کامل نیست."
+            quantity = max(1, _positive_count(item.get("quantity")) or 1)
+            side = "پشت‌ورو"
+            per_page = get_exam_print_price_per_page(side)
+            units = math.ceil(question_pages / 2) + math.ceil(answer_pages / 2)
+            new_price = per_page * units * quantity
+            chapter = f"{exam['subject']} - {exam['exam_date']}"
+            if answer_included:
+                chapter += " + پاسخنامه"
+            extra.update({
+                "pages": question_pages + answer_pages,
+                "chapter": chapter,
+                "teacher": exam.get("provider"),
+                "grade": exam.get("grade"),
+                "provider": exam.get("provider"),
+                "subject": exam.get("subject"),
+                "exam_date": exam.get("exam_date"),
+            })
+
+        elif item_type == "custom":
+            pages = _positive_count(item.get("pages"))
+            print_type = item.get("print_type") or ""
+            try:
+                color, side = print_type.split(" - ", 1)
+            except ValueError:
+                return False, [], f"نوع چاپ فایل «{item.get('file_name') or 'دلخواه'}» مشخص نیست."
+            if not pages or color not in ("رنگی", "سیاه‌وسفید") or side not in ("پشت‌ورو", "تک‌رو"):
+                return False, [], f"اطلاعات چاپ فایل «{item.get('file_name') or 'دلخواه'}» معتبر نیست."
+            units = math.ceil(pages / 2) if side == "پشت‌ورو" else pages
+            new_price = units * get_custom_print_price(color, side)
+            binding = item.get("binding") or "بدون صحافی"
+            binding_options = dict(get_binding_options(pages))
+            if binding not in binding_options:
+                return False, [], f"گزینه صحافی فایل «{item.get('file_name') or 'دلخواه'}» دیگر قابل انتخاب نیست."
+            new_price += binding_options[binding]
+
+        else:
+            return False, [], "نوع یکی از اقلام سبد برای به‌روزرسانی قیمت شناخته‌شده نیست."
+
+        if new_price is None:
+            return False, [], f"قیمت فعلی «{item.get('chapter') or item.get('file_name') or 'یکی از اقلام'}» در دسترس نیست."
+
+        old_price = int(item.get("price") or 0)
+        updates.append({
+            "item": item,
+            "old_price": old_price,
+            "new_price": int(new_price),
+            "extra": extra,
+            "description": _item_line(item).rsplit(" — ", 1)[0],
+        })
+
+    return True, updates, None
+
+
+def _price_change_notice(updates):
+    changed = [entry for entry in updates if entry["old_price"] != entry["new_price"]]
+    if not changed:
+        return None
+    lines = [
+        "📢 اطلاع‌رسانی تغییر قیمت سفارش قبلی",
+        "",
+        "از زمان ثبت سبد قبلی تا امروز، قیمت بعضی از اقلام تغییر کرده است. چون هنوز رسیدی برای این سفارش ثبت نشده بود، قیمت این اقلام بر اساس نرخ فعلی محاسبه می‌شود.",
+        "",
+        "🔄 تغییرات قیمت:",
+    ]
+    for entry in changed:
+        lines.append(
+            f"• {entry['description']}\n  {format_price(entry['old_price'])} ← {format_price(entry['new_price'])}"
+        )
+    lines.extend([
+        "",
+        "این پیام را جداگانه فرستادیم تا دلیل تفاوت مبلغ برایتان روشن باشد. مبلغ نهایی جدید در پیام بعدی نمایش داده می‌شود.",
+        "لطفاً پیش از واریز، مبلغ جدید را بررسی کنید. اگر مایل به ادامه سفارش نیستید، پرداختی انجام ندهید.",
+    ])
+    return "\n".join(lines)
+
+
+def _apply_current_cart_prices(updates):
+    for entry in updates:
+        entry["item"]["price"] = entry["new_price"]
+        entry["item"].update(entry["extra"])
+
+
+def _refresh_checkout_amounts(user_data):
+    """مبلغ پایه را از سبدِ به‌روزشده و تخفیف/هزینه ارسال را از قواعد فعلی دوباره محاسبه می‌کند."""
+    cart = user_data.get("cart")
+    checkout = user_data.get("checkout")
+    if not isinstance(cart, list) or not isinstance(checkout, dict) or not cart:
+        return False, False
+    base = sum(max(0, int(item.get("price") or 0)) for item in cart if isinstance(item, dict))
+    checkout["base_price"] = base
+    discount_was_removed = False
+    code = checkout.get("discount_code")
+    if code:
+        current_discount = get_discount_code(code)
+        if current_discount is None:
+            checkout["discount_code"] = None
+            checkout["discount_amount"] = 0
+            discount_was_removed = True
+        elif current_discount.get("percent"):
+            checkout["discount_amount"] = round(base * current_discount["percent"] / 100)
+        else:
+            checkout["discount_amount"] = current_discount.get("amount") or 0
+    else:
+        checkout["discount_amount"] = 0
+    if checkout.get("delivery") == "ارسال به آموزشگاه پگاه و پویا":
+        checkout["delivery_fee"] = get_delivery_fee()
+    else:
+        checkout["delivery_fee"] = 0
+    _recompute_price(checkout)
+    return True, discount_was_removed
+
+
+async def _send_payment_prompt(message, context, resumed=False, user_id=None):
+    from config import CARD_NUMBER, CARD_HOLDER
+
+    user_data = context.user_data
+    user_data.setdefault("draft_created_at", datetime.now().timestamp())
+    cycle = int(user_data.get("payment_prompt_cycle", 0)) + 1
+    user_data["payment_prompt_cycle"] = cycle
+    if user_id is None:
+        user = getattr(message, "from_user", None)
+        user_id = getattr(user, "id", None)
+    checkout = user_data.get("checkout") or {}
+    if not CARD_NUMBER:
+        text = (
+            "✅ اطلاعات سفارش شما ثبت شد.\n\n"
+            f"💳 مبلغ نهایی {format_price(checkout.get('price'))} — "
+            "شماره کارت در حال حاضر تنظیم نشده است؛ لطفاً برای دریافت شماره کارت "
+            "با پشتیبانی تماس بگیرید."
+        )
+    else:
+        card_line = f"به نام: {CARD_HOLDER}\n" if CARD_HOLDER else ""
+        intro = "🔄 ادامه سفارش قبلی\n\n" if resumed else "✅ اطلاعات سفارش شما ثبت شد.\n\n"
+        text = (
+            intro +
+            f"💳 لطفاً مبلغ نهایی {format_price(checkout.get('price'))} رو به شماره کارت زیر واریز کنید:\n\n"
+            f"{CARD_NUMBER}\n"
+            f"{card_line}\n"
+            "بعد از واریز، لطفاً عکس فیش/رسید واریزی رو همین‌جا ارسال کنید.\n"
+            "⏰ مهلت ارسال رسید: ۶۰ دقیقه"
+        )
+    try:
+        await message.reply_text(text, reply_markup=restart_keyboard())
+    except Exception:
+        for key in ("payment_prompt_started_at", "payment_prompt_expires_at",
+                    "payment_prompt_expired", "payment_prompt_notified",
+                    "payment_prompt_expiry_tracked"):
+            user_data.pop(key, None)
+        raise
+
+    # فقط پس از ارسال موفق، مهلت و رویداد «نمایش اطلاعات پرداخت» ثبت می‌شود.
+    now = datetime.now().timestamp()
+    user_data["payment_prompt_started_at"] = now
+    user_data["payment_prompt_expires_at"] = now + PAYMENT_PROMPT_TIMEOUT_SECONDS
+    user_data["payment_prompt_expired"] = False
+    user_data["payment_prompt_notified"] = False
+    user_data["payment_prompt_expiry_tracked"] = False
+    user_data["draft_last_activity_at"] = now
+    if user_id is not None:
+        _record_checkout_cart_events(
+            user_id, user_data, "payment_prompt_shown", cycle=cycle
+        )
+        if resumed:
+            _record_checkout_cart_events(
+                user_id, user_data, "checkout_resumed", cycle=cycle
+            )
+
+
+async def resume_checkout(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    if query is None:
+        return ConversationHandler.END
+    await query.answer()
+    user_data = context.user_data
+
+    # اگر دکمهٔ پیام انقضای قبلی دوباره فشرده شود، نباید یک پیش‌فاکتور
+    # و مهلت پرداخت تازهٔ دیگری ساخته شود. این وضعیت بعد از اولین ادامه
+    # با _send_payment_prompt ثبت می‌شود.
+    expires_at = user_data.get("payment_prompt_expires_at")
+    if expires_at and not user_data.get("payment_prompt_expired"):
+        try:
+            if datetime.now().timestamp() < float(expires_at):
+                await query.message.reply_text(
+                    "این سفارش قبلاً ادامه داده شده است. لطفاً اطلاعات پرداختِ پیام جدید را بررسی کنید."
+                )
+                try:
+                    await query.message.edit_reply_markup(reply_markup=None)
+                except Exception:
+                    logger.debug("حذف دکمهٔ ادامهٔ قدیمی ناموفق بود", exc_info=True)
+                return WAITING_RECEIPT
+        except (TypeError, ValueError):
+            logger.warning("زمان انقضای پرداخت نامعتبر است؛ ادامه سفارش با بررسی سبد انجام می‌شود")
+
+    cart = user_data.get("cart")
+    checkout = user_data.get("checkout")
+    if not isinstance(cart, list) or not cart or not isinstance(checkout, dict):
+        await query.message.reply_text(
+            "این سبد دیگر در دسترس نیست. برای ثبت سفارش جدید /start را بفرستید.",
+            reply_markup=main_keyboard(),
+        )
+        return ConversationHandler.END
+    last_activity = float(user_data.get("draft_last_activity_at") or user_data.get("draft_created_at") or 0)
+    if last_activity and datetime.now().timestamp() - last_activity >= ABANDONED_DRAFT_TTL_SECONDS:
+        _clear_receipt_data(context)
+        await query.message.reply_text(
+            "مهلت نگهداری سبد قبلی تمام شده است. برای ثبت سفارش جدید /start را بفرستید.",
+            reply_markup=main_keyboard(),
+        )
+        return ConversationHandler.END
+
+    valid, price_updates, unavailable_reason = _calculate_current_cart_prices(cart)
+    if not valid:
+        await query.message.reply_text(
+            f"امکان ادامه سبد قبلی وجود ندارد: {unavailable_reason}\n\n"
+            "برای جلوگیری از محاسبه اشتباه، این سبد ادامه داده نمی‌شود. لطفاً سفارش جدیدی ثبت کنید.",
+            reply_markup=main_keyboard(),
+        )
+        _clear_receipt_data(context)
+        return ConversationHandler.END
+
+    notice = _price_change_notice(price_updates)
+    if notice:
+        try:
+            await query.message.reply_text(notice)
+        except Exception:
+            logger.exception("ارسال اطلاعیه تغییر قیمت به کاربر %s ناموفق بود", query.from_user.id)
+            return WAITING_RECEIPT
+
+    _apply_current_cart_prices(price_updates)
+    valid, discount_removed = _refresh_checkout_amounts(user_data)
+    if not valid:
+        await query.message.reply_text(
+            "اطلاعات سبد کامل نیست. لطفاً سفارش جدیدی ثبت کنید.",
+            reply_markup=main_keyboard(),
+        )
+        _clear_receipt_data(context)
+        return ConversationHandler.END
+
+    await _send_payment_prompt(query.message, context, resumed=True, user_id=query.from_user.id)
+    if discount_removed:
+        await query.message.reply_text(
+            "⚠️ کد تخفیف قبلی دیگر معتبر نیست؛ مبلغ سفارش بدون آن محاسبه شد."
+        )
+    return WAITING_RECEIPT
+
 
 # ---------------------------------------------------------------------------
 # ثبت‌نام
@@ -465,6 +815,10 @@ def _item_line(item: dict) -> str:
     if quantity and quantity > 1:
         title += f" × {quantity}"
 
+    print_type = item.get("print_type")
+    if print_type:
+        title += f" — {print_type}"
+
     return f"• {title} — {format_price(item.get('price'))}"
 
 
@@ -535,6 +889,11 @@ async def choose_add_more(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if text == FINISH_ORDER_BUTTON:
         total = sum(item.get("price") or 0 for item in cart)
         context.user_data["checkout"] = {"price": total, "base_price": total, "discount_amount": 0}
+        context.user_data["draft_created_at"] = datetime.now().timestamp()
+        context.user_data["draft_last_activity_at"] = context.user_data["draft_created_at"]
+        _record_checkout_cart_events(
+            update.effective_user.id, context.user_data, "checkout_started"
+        )
 
         await update.message.reply_text(
             f"💰 جمع کل سفارش: {format_price(total)}\n\n"
@@ -2378,29 +2737,7 @@ async def receive_phone(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     update_user_phone(user.id, phone)
 
-    from config import CARD_NUMBER, CARD_HOLDER
-
-    if not CARD_NUMBER:
-        await update.message.reply_text(
-            "✅ اطلاعات سفارش شما ثبت شد.\n\n"
-            f"💳 مبلغ نهایی {format_price(checkout.get('price'))} — "
-            "شماره کارت در حال حاضر تنظیم نشده است؛ لطفاً برای دریافت شماره کارت "
-            "با پشتیبانی تماس بگیرید.",
-            reply_markup=restart_keyboard()
-        )
-        return WAITING_RECEIPT
-
-    card_line = f"به نام: {CARD_HOLDER}\n" if CARD_HOLDER else ""
-
-    await update.message.reply_text(
-        "✅ اطلاعات سفارش شما ثبت شد.\n\n"
-        f"💳 لطفاً مبلغ نهایی {format_price(checkout.get('price'))} رو به شماره کارت زیر واریز کنید:\n\n"
-        f"{CARD_NUMBER}\n"
-        f"{card_line}\n"
-        "بعد از واریز، لطفاً عکس فیش/رسید واریزی رو همین‌جا ارسال کنید.",
-        reply_markup=restart_keyboard()
-    )
-
+    await _send_payment_prompt(update.message, context, user_id=update.effective_user.id)
     return WAITING_RECEIPT
 
 
@@ -2572,7 +2909,7 @@ async def _conversation_expired(update: Update, context: ContextTypes.DEFAULT_TY
         try:
             await message.reply_text(
                 "🔄 این مرحله از سفارش دیگه معتبر نیست و از دست رفته است.\n"
-                "برای شروع دوباره، دکمه‌ی «شروع سفارش جدید» را بزنید یا پیام "
+                f"برای شروع دوباره، دکمهٔ «{RESTART_BUTTON}» را بزنید یا پیام "
                 "/start را بفرستید.",
                 reply_markup=main_keyboard(),
             )
@@ -2650,11 +2987,33 @@ async def receive_receipt(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return restart_state
 
     if getattr(update.message, "text", None) == BACK_BUTTON:
+        # با خروج از مرحله‌ی انتظار فیش، تایمر پرداخت متوقف می‌شود.
+        for key in ("payment_prompt_started_at", "payment_prompt_expires_at",
+                    "payment_prompt_expired", "payment_prompt_notified",
+                    "payment_prompt_expiry_tracked"):
+            context.user_data.pop(key, None)
+        context.user_data["draft_last_activity_at"] = datetime.now().timestamp()
         await update.message.reply_text(
             "☎️ لطفاً شماره تماس خودتون رو دوباره ارسال کنید:",
             reply_markup=restart_keyboard()
         )
         return WAITING_PHONE
+
+    if _checkout_is_expired(context.user_data):
+        context.user_data["payment_prompt_expired"] = True
+        if not context.user_data.get("payment_prompt_notified"):
+            context.user_data["payment_prompt_notified"] = True
+            _record_checkout_cart_events(
+                update.effective_user.id, context.user_data, "payment_prompt_expired",
+                cycle=context.user_data.get("payment_prompt_cycle"),
+            )
+        await update.message.reply_text(
+            "⏰ مهلت ارسال فیش این سفارش تمام شده است. برای ادامه، دکمهٔ زیر را بزنید.",
+            reply_markup=InlineKeyboardMarkup([[
+                InlineKeyboardButton("ادامه سفارش قبلی", callback_data=CHECKOUT_RESUME_CALLBACK)
+            ]]),
+        )
+        return WAITING_RECEIPT
 
     photo = update.message.photo
 
@@ -2665,12 +3024,15 @@ async def receive_receipt(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return WAITING_RECEIPT
 
+    # در فاصله‌ی کوتاه پردازش عکس، جاب انقضا نباید هم‌زمان سبد را منقضی کند.
+    context.user_data["receipt_processing_at"] = datetime.now().timestamp()
     user = update.effective_user
     cart = _get_cart(context)
     checkout = context.user_data.get("checkout")
 
     if not checkout:
         # داده‌ی لازم برای ثبت سفارش نیست (مثلاً گفتگو از قبل ری‌استارت شده)
+        context.user_data.pop("receipt_processing_at", None)
         await _safe_reply_text(
             update,
             "اطلاعات سفارش در دسترس نیست. لطفاً دوباره از ابتدا سفارشتون رو ثبت کنید.",
@@ -2731,6 +3093,7 @@ async def receive_receipt(update: Update, context: ContextTypes.DEFAULT_TYPE):
     except Exception:
         # رسید به ادمین نرسیده ⇒ پرداخت تأیید نشده است. سبد و اطلاعات سفارش
         # دست‌نخورده می‌ماند تا کاربر بتواند دوباره فیش را بفرستد.
+        context.user_data.pop("receipt_processing_at", None)
         await _safe_reply_text(update, RECEIPT_FAILED_TO_USER, restart_keyboard())
         return WAITING_RECEIPT
 
@@ -2740,6 +3103,7 @@ async def receive_receipt(update: Update, context: ContextTypes.DEFAULT_TYPE):
         payment_id = save_payment(order_id, user.id, sent.message_id)
     except Exception as exc:
         logger.error("ثبت پرداخت سفارش %s ناموفق بود: %s: %s", order_id, type(exc).__name__, exc)
+        context.user_data.pop("receipt_processing_at", None)
         await _safe_reply_text(
             update,
             "⚠️ رسید شما به ادمین رسید، اما ثبت آن در سامانه با مشکل مواجه شد.\n"
@@ -2753,6 +3117,8 @@ async def receive_receipt(update: Update, context: ContextTypes.DEFAULT_TYPE):
         logger.error("افزودن دکمه‌های بررسی به پیام پرداخت %s ناموفق بود: %s", payment_id, exc)
 
     context.user_data.pop("receipt_order_id", None)
+    context.user_data.pop("receipt_processing_at", None)
+    _record_checkout_cart_events(user.id, context.user_data, "receipt_submitted")
 
     for item in cart:
         if item.get("type") == "custom" and item.get("file_id"):
@@ -2778,10 +3144,14 @@ async def receive_receipt(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 def _clear_receipt_data(context: ContextTypes.DEFAULT_TYPE):
-    context.user_data.pop("order", None)
-    context.user_data.pop("cart", None)
-    context.user_data.pop("checkout", None)
-    context.user_data.pop("receipt_order_id", None)
+    for key in (
+        "order", "cart", "checkout", "receipt_order_id", "receipt_processing_at",
+        "payment_prompt_started_at", "payment_prompt_expires_at",
+        "payment_prompt_expired", "payment_prompt_notified",
+        "payment_prompt_expiry_tracked", "payment_prompt_cycle",
+        "draft_created_at", "draft_last_activity_at",
+    ):
+        context.user_data.pop(key, None)
 
 
 async def cancel(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -2790,6 +3160,13 @@ async def cancel(update: Update, context: ContextTypes.DEFAULT_TYPE):
     context.user_data.pop("checkout", None)
     context.user_data.pop("resubmit_order_id", None)
     context.user_data.pop("resubmit_payment_id", None)
+    for key in (
+        "receipt_processing_at", "payment_prompt_started_at", "payment_prompt_expires_at",
+        "payment_prompt_expired", "payment_prompt_notified",
+        "payment_prompt_expiry_tracked", "payment_prompt_cycle",
+        "draft_created_at", "draft_last_activity_at",
+    ):
+        context.user_data.pop(key, None)
     await update.message.reply_text(
         "سفارش لغو شد.",
         reply_markup=main_keyboard()
@@ -2884,9 +3261,11 @@ def _payment_fulfillment_keyboard(payment_id: int, delivery: str, ready: bool = 
     return InlineKeyboardMarkup([[button]])
 
 
-async def _notify_customer(context, chat_id, text):
+async def _notify_customer(context, chat_id, text, reply_markup=None):
     try:
-        await context.bot.send_message(chat_id=chat_id, text=text)
+        await context.bot.send_message(
+            chat_id=chat_id, text=text, reply_markup=reply_markup
+        )
         return True
     except Exception as exc:
         logger.warning("ارسال پیام مشتری ناموفق بود: %s", exc)
@@ -2925,14 +3304,21 @@ async def handle_payment_callback(update: Update, context: ContextTypes.DEFAULT_
         await query.answer("این دکمه به پیام رسید مربوط نیست.", show_alert=True)
         return
 
+    # Callback را پیش از عملیات دیتابیس/شبکه تأیید می‌کنیم تا منقضی نشود.
+    await query.answer()
+
     action = parts[1]
     order_id = _first_order_id(payment.get("order_id"))
-    order = get_order_by_id(order_id) if order_id is not None else None
+    order = (
+        get_order_by_id(order_id)
+        if action == "confirm" and order_id is not None
+        else None
+    )
 
     if action == "confirm":
         changed = confirm_payment(payment_id)
         if not changed:
-            await query.answer("این پرداخت قبلاً بررسی شده یا رد شده است.", show_alert=True)
+            await query.message.reply_text("این پرداخت قبلاً بررسی شده یا رد شده است.")
             return
         try:
             if order_id is not None:
@@ -2943,7 +3329,7 @@ async def handle_payment_callback(update: Update, context: ContextTypes.DEFAULT_
         notified = await _notify_customer(
             context,
             payment["user_chat_id"],
-            f"✅ پرداخت سفارش شماره #{order_id} تأیید شد.\\nممنون از خریدتون 🌸",
+            f"✅ پرداخت سفارش شماره #{order_id} تأیید شد.\nممنون از خریدتون 🌸",
         )
         delivery = order.get("delivery") if order else None
         next_keyboard = _payment_fulfillment_keyboard(payment_id, delivery)
@@ -2957,31 +3343,29 @@ async def handle_payment_callback(update: Update, context: ContextTypes.DEFAULT_
         if next_keyboard is None:
             result += " روش تحویل سفارش شناسایی نشد؛ مرحله‌ی تحویل به‌صورت دکمه‌ای نمایش داده نشد."
         await query.message.reply_text(result)
-        await query.answer("پرداخت تأیید شد.")
         return
 
     if action == "reject":
         if payment.get("confirmed") or payment.get("rejected"):
-            await query.answer("این پرداخت قبلاً بررسی شده است.", show_alert=True)
+            await query.message.reply_text("این پرداخت قبلاً بررسی شده است.")
             return
         try:
             await query.edit_message_reply_markup(reply_markup=_payment_rejection_keyboard(payment_id))
         except Exception as exc:
             logger.error("نمایش علت‌های رد پرداخت %s ناموفق بود: %s", payment_id, exc)
-            await query.answer("نمایش علت‌ها ناموفق بود.", show_alert=True)
+            await query.message.reply_text("نمایش علت‌ها ناموفق بود.")
             return
-        await query.answer("علت رد فیش را انتخاب کنید.")
         return
 
     if action == "reason" and len(parts) == 4:
         reason_key = parts[3]
         reason_label = PAYMENT_REJECTION_REASONS.get(reason_key)
         if not reason_label:
-            await query.answer("علت انتخاب‌شده معتبر نیست.", show_alert=True)
+            await query.message.reply_text("علت انتخاب‌شده معتبر نیست.")
             return
         changed = reject_payment(payment_id, reason_label)
         if not changed:
-            await query.answer("این پرداخت قبلاً بررسی شده است.", show_alert=True)
+            await query.message.reply_text("این پرداخت قبلاً بررسی شده است.")
             return
 
         customer_text = _payment_rejection_customer_message(reason_key, order_id)
@@ -2994,7 +3378,7 @@ async def handle_payment_callback(update: Update, context: ContextTypes.DEFAULT_
                 )
             ]])
         notified = await _notify_customer(
-            context, payment["user_chat_id"], customer_text
+            context, payment["user_chat_id"], customer_text, reply_markup=markup
         )
         try:
             await query.edit_message_reply_markup(reply_markup=None)
@@ -3004,10 +3388,9 @@ async def handle_payment_callback(update: Update, context: ContextTypes.DEFAULT_
         result = f"فیش سفارش #{order_id} رد شد؛ علت: {reason_label}."
         result += " پیام مشتری ارسال شد." if notified else " ⚠️ ارسال پیام به مشتری ناموفق بود."
         await query.message.reply_text(result)
-        await query.answer("رد فیش ثبت شد.")
         return
 
-    await query.answer()
+    await query.message.reply_text("عملیات ناشناخته است.")
 
 
 async def handle_fulfillment_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -3121,7 +3504,7 @@ async def handle_fulfillment_callback(update: Update, context: ContextTypes.DEFA
 # متن‌های ریپلای‌شونده در گروه برای مراحل تحویل. تأیید پرداخت نیز به‌عنوان
 # راه جایگزین دکمه، برای سازگاری با روال فعلی باقی می‌ماند.
 GROUP_CONFIRM_COMMANDS = (
-    "تایید", "تایید پرداخت", "آماده تحویل", "تحویل حضوری انجام شد", "ارسال شد"
+    "تایید", "تایید پرداخت", "تأیید", "تأیید پرداخت", "آماده تحویل", "تحویل حضوری انجام شد", "ارسال شد"
 )
 
 
@@ -3149,7 +3532,7 @@ async def handle_group_confirmation(update: Update, context: ContextTypes.DEFAUL
     confirmed = payment["confirmed"]
     rejected = payment["rejected"] if "rejected" in payment.keys() else 0
 
-    if text in ("تایید", "تایید پرداخت"):
+    if text in ("تایید", "تایید پرداخت", "تأیید", "تأیید پرداخت"):
         if rejected:
             await message.reply_text("این فیش رد شده است؛ فیش جایگزین باید بررسی شود.")
             return
@@ -3292,7 +3675,10 @@ async def receive_resubmitted_receipt(update: Update, context: ContextTypes.DEFA
     if items:
         lines.append("\n📦 آیتم‌های سفارش:")
         for item in items:
-            lines.append(f"• {item[2] or '-'} — {item[3] or '-'} — {item[4] or '-'}")
+            lines.append(
+                f"• {item[2] or '-'} — {item[3] or '-'} — {item[4] or '-'}"
+                f" — {item[5] or 'نوع چاپ ثبت نشده'}"
+            )
     lines.append("\n🔁 این فیش مربوط به همان سفارش قبلی است؛ سفارش جدید نسازید.")
     caption = "\n".join(lines)
 
@@ -3520,6 +3906,39 @@ async def cmd_analytics(update: Update, context: ContextTypes.DEFAULT_TYPE):
             )
     else:
         lines.append("• هنوز آزمونی انتخاب نشده است.")
+
+    lines.extend(["", "🛒 قیف پرداخت و سبدهای رهاشده"])
+    if report.get("checkout_funnel"):
+        for row in report["checkout_funnel"]:
+            section = section_names.get(row["section"], row["section"])
+            prompts = row.get("payment_prompt_sessions", 0)
+            receipts = row.get("receipt_submitted_sessions", 0)
+            prompt_rate = (100.0 * receipts / prompts) if prompts else 0.0
+            resumed = row.get("resumed_sessions", 0)
+            resumed_receipts = row.get("resumed_receipt_sessions", 0)
+            lines.append(
+                f"• {section}: شروع checkout {row.get('checkout_started_sessions', 0)} | "
+                f"نمایش پرداخت {prompts} | انقضا {row.get('expired_sessions', 0)} | "
+                f"بازگشت {resumed} | دریافت فیش {receipts} ({prompt_rate:.1f}٪ از نمایش پرداخت) | "
+                f"فیش پس از بازگشت {resumed_receipts} | رهاشده {row.get('abandoned_sessions', 0)}"
+            )
+    else:
+        lines.append("• هنوز رویداد پرداختی برای این بازه ثبت نشده است.")
+
+    lines.extend(["", "📦 سبدهای رهاشده به تفکیک محصول"])
+    if report.get("abandoned_checkouts_by_product"):
+        for row in report["abandoned_checkouts_by_product"][:15]:
+            section = section_names.get(row["section"], row["section"])
+            detail = " / ".join(str(value) for value in (
+                row.get("teacher") or row.get("provider"),
+                row.get("grade"), row.get("subject"), row.get("item_key")
+            ) if value)
+            lines.append(
+                f"• {section} — {detail or 'محصول نامشخص'}: "
+                f"{row['abandoned_sessions']} سبد رهاشده"
+            )
+    else:
+        lines.append("• سبد رهاشده‌ای در این بازه ثبت نشده است.")
 
     lines.extend(["", "💰 سفارش و پرداخت تأییدشده"])
     if report["sales"]:

@@ -11,12 +11,13 @@ if env_file.exists():
         os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
 
 _project_dir = Path(__file__).resolve().parent
-os.environ["CHAPALMA_DB_NAME"] = str(_project_dir / "test_orders.db")
-os.environ["CHAPALMA_PERSISTENCE_FILE"] = str(_project_dir / "test_bot_persistence.pkl")
+os.environ.setdefault("CHAPALMA_DB_NAME", str(_project_dir / "test_orders.db"))
+os.environ.setdefault("CHAPALMA_PERSISTENCE_FILE", str(_project_dir / "test_bot_persistence.pkl"))
 
 BOT_TOKEN = os.getenv("BOT_TOKEN", "")
 GROUP_ID = int(os.getenv("GROUP_ID", "0"))
 DROP_PENDING_UPDATES = True
+PERSISTENCE_FILE = os.getenv("CHAPALMA_PERSISTENCE_FILE", str(_project_dir / "test_bot_persistence.pkl"))
 
 ADMIN_IDS = {65653596}
 OWNER_IDS = {65653596}

@@ -1,9 +1,10 @@
+import os
 import sqlite3
 import re
 from pathlib import Path
 from datetime import datetime, timedelta
 
-DB_NAME = str(Path(__file__).resolve().with_name("orders.db"))
+DB_NAME = os.environ.get("CHAPALMA_DB_NAME") or str(Path(__file__).resolve().with_name("orders.db"))
 
 # Persian month name to number mapping
 _PERSIAN_MONTHS = {
@@ -677,8 +678,61 @@ def get_analytics_report(days=30):
             LEFT JOIN paid ON paid.section = opened.section
             ORDER BY opened.sessions DESC
         """, (since_modifier, since_modifier, since_modifier))
+        checkout_funnel = fetch_all("""
+            SELECT section,
+                   COUNT(DISTINCT CASE WHEN event_type = 'checkout_started' THEN session_id END) AS checkout_started_sessions,
+                   COUNT(DISTINCT CASE WHEN event_type = 'payment_prompt_shown' THEN session_id END) AS payment_prompt_sessions,
+                   COUNT(DISTINCT CASE WHEN event_type = 'payment_prompt_expired' THEN session_id END) AS expired_sessions,
+                   COUNT(DISTINCT CASE WHEN event_type = 'checkout_resumed' THEN session_id END) AS resumed_sessions,
+                   COUNT(DISTINCT CASE WHEN event_type = 'receipt_submitted' THEN session_id END) AS receipt_submitted_sessions,
+                   COUNT(DISTINCT CASE WHEN event_type = 'payment_confirmed' THEN session_id END) AS paid_sessions,
+                   COUNT(DISTINCT CASE WHEN event_type = 'checkout_resumed'
+                       AND EXISTS (
+                           SELECT 1 FROM analytics_events r
+                           WHERE r.telegram_id = e.telegram_id
+                             AND r.session_id = e.session_id
+                             AND r.event_type = 'receipt_submitted'
+                             AND r.created_at >= datetime('now', ?)
+                       ) THEN session_id END) AS resumed_receipt_sessions,
+                   COUNT(DISTINCT CASE WHEN event_type = 'payment_prompt_expired'
+                       AND NOT EXISTS (
+                           SELECT 1 FROM analytics_events r
+                           WHERE r.telegram_id = e.telegram_id
+                             AND r.session_id = e.session_id
+                             AND r.event_type = 'receipt_submitted'
+                             AND r.created_at >= datetime('now', ?)
+                       ) THEN session_id END) AS abandoned_sessions
+            FROM analytics_events e
+            WHERE event_type IN (
+                'checkout_started', 'payment_prompt_shown', 'payment_prompt_expired',
+                'checkout_resumed', 'receipt_submitted', 'payment_confirmed'
+            )
+              AND created_at >= datetime('now', ?)
+            GROUP BY section
+            ORDER BY payment_prompt_sessions DESC, checkout_started_sessions DESC
+        """, (since_modifier, since_modifier, since_modifier))
+        abandoned_checkouts_by_product = fetch_all("""
+            SELECT e.section, e.teacher, e.provider, e.grade, e.subject, e.item_key,
+                   COUNT(DISTINCT e.session_id) AS abandoned_sessions
+            FROM analytics_events e
+            WHERE e.event_type = 'payment_prompt_expired'
+              AND e.session_id IS NOT NULL
+              AND e.created_at >= datetime('now', ?)
+              AND NOT EXISTS (
+                  SELECT 1 FROM analytics_events r
+                  WHERE r.telegram_id = e.telegram_id
+                    AND r.session_id = e.session_id
+                    AND r.event_type = 'receipt_submitted'
+                    AND r.created_at >= datetime('now', ?)
+              )
+            GROUP BY e.section, e.teacher, e.provider, e.grade, e.subject, e.item_key
+            ORDER BY abandoned_sessions DESC
+            LIMIT 30
+        """, (since_modifier, since_modifier))
         return {
             "days": days,
+            "checkout_funnel": checkout_funnel,
+            "abandoned_checkouts_by_product": abandoned_checkouts_by_product,
             "sections": section_summary,
             "booklet_teachers": booklet_teachers,
             "booklet_grades": booklet_grades,

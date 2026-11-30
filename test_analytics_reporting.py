@@ -74,6 +74,38 @@ class AnalyticsReportingTests(unittest.TestCase):
         self.assertEqual(sum(row["ordered_amount"] for row in report["sales"]), 360)
         self.assertEqual({row["section"] for row in report["sales"]}, {"booklet", "exam"})
 
+    def test_checkout_funnel_and_abandoned_products_are_reported_by_session(self):
+        events = [
+            ("checkout_started", "funnel-a"),
+            ("payment_prompt_shown", "funnel-a"),
+            ("payment_prompt_expired", "funnel-a"),
+            ("checkout_started", "funnel-b"),
+            ("payment_prompt_shown", "funnel-b"),
+            ("payment_prompt_expired", "funnel-b"),
+            ("checkout_resumed", "funnel-b"),
+            ("receipt_submitted", "funnel-b"),
+        ]
+        for event_type, session_id in events:
+            database.record_analytics_event(
+                12345, session_id, event_type, "booklet",
+                teacher="امامی", grade="دهم", item_key="فصل ۱",
+            )
+
+        report = database.get_analytics_report(30)
+        funnel = next(row for row in report["checkout_funnel"] if row["section"] == "booklet")
+        self.assertEqual(funnel["checkout_started_sessions"], 2)
+        self.assertEqual(funnel["payment_prompt_sessions"], 2)
+        self.assertEqual(funnel["expired_sessions"], 2)
+        self.assertEqual(funnel["resumed_sessions"], 1)
+        self.assertEqual(funnel["receipt_submitted_sessions"], 1)
+        self.assertEqual(funnel["resumed_receipt_sessions"], 1)
+        self.assertEqual(funnel["abandoned_sessions"], 1)
+
+        abandoned = report["abandoned_checkouts_by_product"]
+        self.assertEqual(len(abandoned), 1)
+        self.assertEqual(abandoned[0]["item_key"], "فصل ۱")
+        self.assertEqual(abandoned[0]["abandoned_sessions"], 1)
+
     def test_conversion_counts_sessions_with_orders_not_raw_order_count(self):
         database.record_analytics_event(12345, "sess-book", "section_opened", "booklet")
         database.record_analytics_event(12345, "sess-exam", "section_opened", "exam")
