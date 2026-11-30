@@ -12,6 +12,7 @@ os.environ["CHAPALMA_DB_NAME"] = str(Path(_TEST_ROOT.name) / "tests.db")
 
 import database
 import handlers
+import jobs
 from jobs import PAYMENT_PROMPT_TIMEOUT_SECONDS as JOB_PAYMENT_TIMEOUT
 from order_documents import create_order_documents
 
@@ -59,6 +60,29 @@ class RequestedFeatureTests(unittest.TestCase):
         )
         found = database.get_exam_by_question_file(file_unique_id="stable-file-unique-id")
         self.assertEqual(found["id"], exam_id)
+
+    def test_daily_backup_is_encrypted_before_telegram_upload(self):
+        from cryptography.fernet import Fernet
+        import jobs
+
+        jobs.DB_NAME = database.DB_NAME
+        plaintext = b"customer database test fixture"
+        Path(database.DB_NAME).write_bytes(plaintext)
+        key = Fernet.generate_key()
+        captured = []
+
+        async def capture_document(**kwargs):
+            captured.append(kwargs["document"].read())
+
+        context = SimpleNamespace(bot=SimpleNamespace(send_document=AsyncMock(side_effect=capture_document)))
+        from unittest.mock import patch
+        with patch.dict(os.environ, {"BACKUP_ENCRYPTION_KEY": key.decode()}):
+            asyncio.run(jobs.daily_backup(context))
+
+        self.assertEqual(len(captured), 1)
+        self.assertNotEqual(captured[0], plaintext)
+        self.assertEqual(Fernet(key).decrypt(captured[0]), plaintext)
+
 
     def test_a6_documents_include_shipping_label_only_for_shipped_orders(self):
         with tempfile.TemporaryDirectory() as output:
