@@ -79,6 +79,37 @@ class CheckoutDraftTests(unittest.TestCase):
         message.edit_reply_markup.assert_awaited_once_with(reply_markup=None)
         send_prompt.assert_not_awaited()
 
+    def test_resume_button_from_an_older_payment_cycle_is_rejected(self):
+        user_data = {
+            "cart": [{"type": "jozve", "teacher": "امامی", "grade": "دهم",
+                      "chapter": "فصل ۱", "print_type": "سیاه‌وسفید", "price": 300}],
+            "checkout": {"price": 300},
+            "payment_prompt_cycle": 2,
+            "payment_prompt_expired": True,
+            "payment_prompt_notified": True,
+        }
+        message = SimpleNamespace(
+            reply_text=AsyncMock(),
+            edit_reply_markup=AsyncMock(),
+        )
+        query = SimpleNamespace(
+            data="checkout_resume:1",
+            from_user=SimpleNamespace(id=123),
+            message=message,
+            answer=AsyncMock(),
+        )
+        update = SimpleNamespace(callback_query=query)
+        context = SimpleNamespace(user_data=user_data)
+
+        with patch.object(handlers, "_send_payment_prompt", new=AsyncMock()) as send_prompt:
+            state = asyncio.run(handlers.resume_checkout(update, context))
+
+        self.assertEqual(state, handlers.ConversationHandler.END)
+        query.answer.assert_awaited_once()
+        message.reply_text.assert_awaited_once()
+        message.edit_reply_markup.assert_awaited_once_with(reply_markup=None)
+        send_prompt.assert_not_awaited()
+
     def test_payment_prompt_expiry_boundary(self):
         self.assertFalse(handlers._checkout_is_expired({"payment_prompt_expires_at": 101}, now=100))
         self.assertTrue(handlers._checkout_is_expired({"payment_prompt_expires_at": 100}, now=100))
@@ -238,7 +269,7 @@ class CheckoutDraftTests(unittest.TestCase):
         self.assertTrue(data["payment_prompt_notified"])
         self.assertEqual(send_message.await_count, 1)
         markup = send_message.await_args.kwargs["reply_markup"]
-        self.assertEqual(markup.inline_keyboard[0][0].callback_data, "checkout_resume")
+        self.assertEqual(markup.inline_keyboard[0][0].callback_data, "checkout_resume:1")
 
     def test_expiry_notification_retries_after_telegram_send_failure(self):
         now = time.time()
