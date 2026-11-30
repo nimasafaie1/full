@@ -82,6 +82,7 @@ from states import (
     ADMIN_BOOKLET_CHAPTER,
     ADMIN_BOOKLET_TITLE,
     ADMIN_BOOKLET_VERSIONS,
+    ADMIN_EMAMI_CHEMISTRY_FILE,
     CHOOSING_KONKUR_TYPE,
     CHOOSING_KONKUR_YEAR,
     CHOOSING_KONKUR_SESSION,
@@ -163,6 +164,10 @@ from handlers import (
     admin_receive_booklet_title,
     admin_choose_booklet_versions,
     admin_receive_booklet_price,
+    start_emami_chemistry_print,
+    cmd_start_emami_chemistry_upload,
+    admin_receive_emami_chemistry_file,
+    admin_cancel_emami_chemistry_upload,
 )
 from jobs import (
     daily_backup,
@@ -318,7 +323,10 @@ order_conv = ConversationHandler(
     ],
     states={
         CHOOSING_GRADE: [MessageHandler(filters.TEXT & ~filters.COMMAND, choose_grade)],
-        CHOOSING_CHAPTER: [MessageHandler(filters.TEXT & ~filters.COMMAND, choose_chapter)],
+        CHOOSING_CHAPTER: [
+            CallbackQueryHandler(start_emami_chemistry_print, pattern=r"^print_emami_chemistry:\\d+$"),
+            MessageHandler(filters.TEXT & ~filters.COMMAND, choose_chapter),
+        ],
         CHOOSING_COLOR: [MessageHandler(filters.TEXT & ~filters.COMMAND, choose_color)],
         CHOOSING_NAZARI_GRADE: [MessageHandler(filters.TEXT & ~filters.COMMAND, choose_nazari_grade)],
         CHOOSING_NAZARI_BOOKLET: [MessageHandler(filters.TEXT & ~filters.COMMAND, choose_nazari_booklet)],
@@ -460,6 +468,26 @@ admin_booklet_conv = ConversationHandler(
     persistent=HAS_PERSISTENCE,
 )
 app.add_handler(admin_booklet_conv)
+
+# بارگذاری مستقل فایل مجموعه سوالات نهایی شیمی فصل اول پایه دوازدهم — فقط ادمین.
+emami_collection_conv = ConversationHandler(
+    entry_points=[
+        CommandHandler(
+            "emami_chemistry_upload",
+            cmd_start_emami_chemistry_upload,
+            filters=filters.Chat(chat_id=GROUP_ID),
+        )
+    ],
+    states={
+        ADMIN_EMAMI_CHEMISTRY_FILE: [
+            MessageHandler(filters.ALL & ~filters.COMMAND, admin_receive_emami_chemistry_file)
+        ],
+    },
+    fallbacks=[CommandHandler("cancel", admin_cancel_emami_chemistry_upload)],
+    name="emami_collection_conv",
+    persistent=HAS_PERSISTENCE,
+)
+app.add_handler(emami_collection_conv)
 
 # آخرین لایه‌ی محافظ: متن خصوصی‌ای که هیچ مکالمه‌ای آن را مصرف نکرده،
 # پاسخ راهنما می‌گیرد؛ این هندلر پیام‌های معتبر و دستورات را نمی‌رباید.
@@ -685,6 +713,7 @@ async def log_conversation_state_after_update(update, context):
         resubmit_conv,
         admin_exam_conv,
         admin_booklet_conv,
+        emami_collection_conv,
     ):
         states = list(getattr(handler, "_conversations", {}).values())
         if states:
