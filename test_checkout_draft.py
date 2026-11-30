@@ -1,6 +1,8 @@
+import ast
 import asyncio
 import time
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -9,6 +11,74 @@ import jobs
 
 
 class CheckoutDraftTests(unittest.TestCase):
+    def test_resume_callback_is_registered_outside_order_conversation(self):
+        source = Path(__file__).with_name("bot.py").read_text(encoding="utf-8")
+        tree = ast.parse(source)
+
+        resume_registration = None
+        order_registration = None
+        order_call = None
+
+        for index, node in enumerate(tree.body):
+            if not isinstance(node, ast.Expr) or not isinstance(node.value, ast.Call):
+                continue
+            call = node.value
+            func = call.func
+            if not (isinstance(func, ast.Attribute) and func.attr == "add_handler"):
+                continue
+            if not call.args or not isinstance(call.args[0], ast.Call):
+                continue
+            handler_call = call.args[0]
+            handler_name = getattr(handler_call.func, "id", None)
+            if handler_name == "CallbackQueryHandler" and handler_call.args:
+                callback = handler_call.args[0]
+                if isinstance(callback, ast.Name) and callback.id == "resume_checkout":
+                    resume_registration = index
+            if isinstance(call.args[0], ast.Name) and call.args[0].id == "order_conv":
+                order_registration = index
+                order_call = call
+
+        self.assertIsNotNone(resume_registration, "checkout callback must have a standalone handler")
+        self.assertIsNotNone(order_registration, "order conversation must be registered")
+        self.assertLess(resume_registration, order_registration)
+
+        nested_callbacks = [
+            node for node in ast.walk(order_call)
+            if isinstance(node, ast.Call)
+            and getattr(node.func, "id", None) == "CallbackQueryHandler"
+        ]
+        self.assertEqual(nested_callbacks, [], "resume callback must not depend on WAITING_RECEIPT")
+
+    def test_stale_resume_button_cannot_create_a_second_payment_prompt(self):
+        user_data = {
+            "cart": [{"type": "jozve", "teacher": "امامی", "grade": "دهم",
+                      "chapter": "فصل ۱", "print_type": "سیاه‌وسفید", "price": 300}],
+            "checkout": {"price": 300},
+            "payment_prompt_started_at": time.time(),
+            "payment_prompt_expires_at": time.time() + 3600,
+            "payment_prompt_expired": False,
+        }
+        message = SimpleNamespace(
+            reply_text=AsyncMock(),
+            edit_reply_markup=AsyncMock(),
+        )
+        query = SimpleNamespace(
+            from_user=SimpleNamespace(id=123),
+            message=message,
+            answer=AsyncMock(),
+        )
+        update = SimpleNamespace(callback_query=query)
+        context = SimpleNamespace(user_data=user_data)
+
+        with patch.object(handlers, "_send_payment_prompt", new=AsyncMock()) as send_prompt:
+            state = asyncio.run(handlers.resume_checkout(update, context))
+
+        self.assertEqual(state, handlers.WAITING_RECEIPT)
+        query.answer.assert_awaited_once()
+        message.reply_text.assert_awaited_once()
+        message.edit_reply_markup.assert_awaited_once_with(reply_markup=None)
+        send_prompt.assert_not_awaited()
+
     def test_payment_prompt_expiry_boundary(self):
         self.assertFalse(handlers._checkout_is_expired({"payment_prompt_expires_at": 101}, now=100))
         self.assertTrue(handlers._checkout_is_expired({"payment_prompt_expires_at": 100}, now=100))
