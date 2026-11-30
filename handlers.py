@@ -582,7 +582,8 @@ async def _send_payment_prompt(message, context, resumed=False, user_id=None):
         await message.reply_text(text, reply_markup=restart_keyboard())
     except Exception:
         for key in ("payment_prompt_started_at", "payment_prompt_expires_at",
-                    "payment_prompt_expired", "payment_prompt_notified"):
+                    "payment_prompt_expired", "payment_prompt_notified",
+                    "payment_prompt_expiry_tracked"):
             user_data.pop(key, None)
         raise
 
@@ -592,6 +593,7 @@ async def _send_payment_prompt(message, context, resumed=False, user_id=None):
     user_data["payment_prompt_expires_at"] = now + PAYMENT_PROMPT_TIMEOUT_SECONDS
     user_data["payment_prompt_expired"] = False
     user_data["payment_prompt_notified"] = False
+    user_data["payment_prompt_expiry_tracked"] = False
     user_data["draft_last_activity_at"] = now
     if user_id is not None:
         _record_checkout_cart_events(
@@ -2987,7 +2989,8 @@ async def receive_receipt(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if getattr(update.message, "text", None) == BACK_BUTTON:
         # با خروج از مرحله‌ی انتظار فیش، تایمر پرداخت متوقف می‌شود.
         for key in ("payment_prompt_started_at", "payment_prompt_expires_at",
-                    "payment_prompt_expired", "payment_prompt_notified"):
+                    "payment_prompt_expired", "payment_prompt_notified",
+                    "payment_prompt_expiry_tracked"):
             context.user_data.pop(key, None)
         context.user_data["draft_last_activity_at"] = datetime.now().timestamp()
         await update.message.reply_text(
@@ -3145,7 +3148,8 @@ def _clear_receipt_data(context: ContextTypes.DEFAULT_TYPE):
         "order", "cart", "checkout", "receipt_order_id", "receipt_processing_at",
         "payment_prompt_started_at", "payment_prompt_expires_at",
         "payment_prompt_expired", "payment_prompt_notified",
-        "payment_prompt_cycle", "draft_created_at", "draft_last_activity_at",
+        "payment_prompt_expiry_tracked", "payment_prompt_cycle",
+        "draft_created_at", "draft_last_activity_at",
     ):
         context.user_data.pop(key, None)
 
@@ -3159,7 +3163,8 @@ async def cancel(update: Update, context: ContextTypes.DEFAULT_TYPE):
     for key in (
         "receipt_processing_at", "payment_prompt_started_at", "payment_prompt_expires_at",
         "payment_prompt_expired", "payment_prompt_notified",
-        "payment_prompt_cycle", "draft_created_at", "draft_last_activity_at",
+        "payment_prompt_expiry_tracked", "payment_prompt_cycle",
+        "draft_created_at", "draft_last_activity_at",
     ):
         context.user_data.pop(key, None)
     await update.message.reply_text(
