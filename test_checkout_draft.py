@@ -261,7 +261,8 @@ class CheckoutDraftTests(unittest.TestCase):
             application=SimpleNamespace(user_data={123: data}),
             bot=SimpleNamespace(send_message=send_message),
         )
-        with patch("database.record_analytics_event", return_value=True):
+        with patch("database.record_analytics_event", return_value=True), \
+             patch.object(jobs, "claim_checkout_reminder", return_value=True):
             asyncio.run(jobs.checkout_draft_maintenance(context))
             asyncio.run(jobs.checkout_draft_maintenance(context))
 
@@ -289,10 +290,13 @@ class CheckoutDraftTests(unittest.TestCase):
             bot=SimpleNamespace(send_message=send_message),
         )
 
-        with patch("database.record_analytics_event", return_value=True) as record:
+        with patch("database.record_analytics_event", return_value=True) as record, \
+             patch.object(jobs, "claim_checkout_reminder", return_value=True), \
+             patch.object(jobs, "release_checkout_reminder") as release:
             asyncio.run(jobs.checkout_draft_maintenance(context))
             self.assertFalse(data["payment_prompt_notified"])
             self.assertTrue(data["payment_prompt_expiry_tracked"])
+            release.assert_called_once_with(123, 1)
             asyncio.run(jobs.checkout_draft_maintenance(context))
 
         self.assertEqual(send_message.await_count, 2)
