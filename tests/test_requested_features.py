@@ -31,7 +31,8 @@ class RequestedFeatureTests(unittest.TestCase):
     def test_checkout_cycles_are_monotonic_and_reminders_are_unique(self):
         first = database.next_checkout_cycle(123456)
         second = database.next_checkout_cycle(123456)
-        self.assertEqual((first, second), (1, 2))
+        legacy_safe = database.next_checkout_cycle(123456, minimum_current=8)
+        self.assertEqual((first, second, legacy_safe), (1, 2, 9))
         self.assertTrue(database.claim_checkout_reminder(123456, first))
         self.assertFalse(database.claim_checkout_reminder(123456, first))
         self.assertTrue(database.claim_checkout_reminder(123456, second))
