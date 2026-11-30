@@ -4,7 +4,7 @@ from pathlib import Path
 
 
 class RejectionReasonLabelTests(unittest.TestCase):
-    def test_exactly_three_rejection_reasons_are_preserved(self):
+    def test_four_rejection_reasons_are_preserved(self):
         source = (Path(__file__).resolve().parents[0] / "handlers.py").read_text(encoding="utf-8")
         tree = ast.parse(source)
         assignment = next(
@@ -15,8 +15,9 @@ class RejectionReasonLabelTests(unittest.TestCase):
         actual = ast.literal_eval(assignment.value)
         self.assertEqual(actual, {
             "unreadable": "فیش ناخوانا",
+            "invalid": "فیش نامعتبر",
             "amount_less": "مبلغ کمتر",
-            "invalid": "فیش نامعتبر است",
+            "amount_more": "مبلغ بیشتر",
         })
 
 
