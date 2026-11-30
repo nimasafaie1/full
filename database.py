@@ -326,6 +326,13 @@ def create_tables():
         PRIMARY KEY (telegram_id, cycle)
     )
     """)
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS checkout_cycle_state (
+        telegram_id INTEGER PRIMARY KEY,
+        last_cycle INTEGER NOT NULL DEFAULT 0,
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    )
+    """)
 
     conn.commit()
     conn.close()
@@ -1110,6 +1117,34 @@ def save_exam(provider, subject, grade, exam_date,
     conn.commit()
     conn.close()
     return exam_id
+
+
+def next_checkout_cycle(telegram_id: int) -> int:
+    """Allocate a monotonically increasing checkout cycle, durable across restarts."""
+    if not telegram_id:
+        raise ValueError("telegram_id is required")
+    conn = connect()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(
+            "SELECT last_cycle FROM checkout_cycle_state WHERE telegram_id = ?",
+            (telegram_id,),
+        ).fetchone()
+        next_cycle = (int(row[0]) if row else 0) + 1
+        conn.execute("""
+            INSERT INTO checkout_cycle_state (telegram_id, last_cycle, updated_at)
+            VALUES (?, ?, CURRENT_TIMESTAMP)
+            ON CONFLICT(telegram_id) DO UPDATE SET
+                last_cycle = excluded.last_cycle,
+                updated_at = CURRENT_TIMESTAMP
+        """, (telegram_id, next_cycle))
+        conn.commit()
+        return next_cycle
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
 
 
 def claim_checkout_reminder(telegram_id: int, cycle: int) -> bool:
