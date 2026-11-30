@@ -23,6 +23,7 @@ from database import (
     mark_payment_reminded,
     get_orphan_orders_older_than,
     delete_order_if_orphan,
+    claim_checkout_reminder,
 )
 
 logger = logging.getLogger(__name__)
@@ -356,6 +357,20 @@ async def checkout_draft_maintenance(context):
                 # خطای ارسال اعلان نباید باعث ثبت چندبارهٔ رویداد انقضا شود.
                 data["payment_prompt_expiry_tracked"] = True
 
+        cycle = int(data.get("payment_prompt_cycle") or 0)
+        try:
+            claimed = claim_checkout_reminder(int(user_id), cycle)
+        except Exception:
+            logger.exception("ثبت ادعای یادآوری پرداخت برای کاربر %s ناموفق بود", user_id)
+            continue
+        if not claimed:
+            # رکورد پایدار نشان می‌دهد این چرخه قبلاً برای ارسال یادآوری claim شده است.
+            data["payment_prompt_notified"] = True
+            continue
+
+        # قبل از تماس با Telegram علامت را در حافظه پایدار ربات هم فعال می‌کنیم.
+        # جدول SQLite مانع ارسال تکراری پس از restart یا اجرای مجدد JobQueue می‌شود.
+        data["payment_prompt_notified"] = True
         try:
             from telegram import InlineKeyboardButton, InlineKeyboardMarkup
             await context.bot.send_message(
@@ -364,15 +379,15 @@ async def checkout_draft_maintenance(context):
                 reply_markup=InlineKeyboardMarkup([[
                     InlineKeyboardButton(
                         "ادامه سفارش قبلی",
-                        callback_data=f"{CHECKOUT_RESUME_CALLBACK}:{data.get('payment_prompt_cycle') or 1}",
+                        callback_data=f"{CHECKOUT_RESUME_CALLBACK}:{cycle}",
                     ),
                     InlineKeyboardButton(
                         "لغو سفارش",
-                        callback_data=f"checkout_cancel:{data.get('payment_prompt_cycle') or 1}",
+                        callback_data=f"checkout_cancel:{cycle}",
                     ),
                 ]]),
             )
-            # اعلان فقط پس از ارسال موفق نهایی می‌شود؛ خطای موقت در اجرای بعدی job دوباره امتحان خواهد شد.
-            data["payment_prompt_notified"] = True
         except Exception as exc:
-            logger.warning("ارسال پیام انقضای پرداخت به کاربر %s ناموفق بود؛ تلاش بعدی انجام می‌شود: %s", user_id, exc)
+            # ارسال نامطمئن را دوباره تکرار نمی‌کنیم؛ ممکن است Telegram پیام را
+            # دریافت کرده باشد ولی پاسخ شبکه به ربات نرسیده باشد.
+            logger.warning("ارسال یادآوری پرداخت به کاربر %s ناموفق یا نامطمئن بود؛ برای جلوگیری از پیام تکراری دوباره ارسال نمی‌شود: %s", user_id, exc)
