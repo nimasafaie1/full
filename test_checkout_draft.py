@@ -240,6 +240,34 @@ class CheckoutDraftTests(unittest.TestCase):
         markup = send_message.await_args.kwargs["reply_markup"]
         self.assertEqual(markup.inline_keyboard[0][0].callback_data, "checkout_resume")
 
+    def test_expiry_notification_retries_after_telegram_send_failure(self):
+        now = time.time()
+        data = {
+            "cart": [{"type": "jozve", "price": 100}],
+            "checkout": {"price": 100},
+            "analytics_session_id": "retry-session",
+            "payment_prompt_cycle": 1,
+            "payment_prompt_expires_at": now - 1,
+            "payment_prompt_notified": False,
+            "draft_created_at": now - 100,
+            "draft_last_activity_at": now - 100,
+        }
+        send_message = AsyncMock(side_effect=[RuntimeError("temporary Telegram failure"), None])
+        context = SimpleNamespace(
+            application=SimpleNamespace(user_data={123: data}),
+            bot=SimpleNamespace(send_message=send_message),
+        )
+
+        with patch("database.record_analytics_event", return_value=True) as record:
+            asyncio.run(jobs.checkout_draft_maintenance(context))
+            self.assertFalse(data["payment_prompt_notified"])
+            self.assertTrue(data["payment_prompt_expiry_tracked"])
+            asyncio.run(jobs.checkout_draft_maintenance(context))
+
+        self.assertEqual(send_message.await_count, 2)
+        self.assertTrue(data["payment_prompt_notified"])
+        self.assertEqual(record.call_count, 1)
+
     def test_seven_day_cleanup_only_removes_unpaid_draft_data(self):
         now = time.time()
         data = {
