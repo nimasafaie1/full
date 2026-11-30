@@ -132,6 +132,7 @@ from handlers import (
     choose_exam_grade,
     choose_exam_date,
     choose_exam_action,
+    start_exam_print_from_inline,
     choose_exam_answer_include,
     choose_exam_quantity,
     receive_exam_quantity_custom,
@@ -341,7 +342,10 @@ order_conv = ConversationHandler(
         CHOOSING_EXAM_SUBJECT: [MessageHandler(filters.TEXT & ~filters.COMMAND, choose_exam_subject)],
         CHOOSING_EXAM_GRADE: [MessageHandler(filters.TEXT & ~filters.COMMAND, choose_exam_grade)],
         CHOOSING_EXAM_DATE: [MessageHandler(filters.TEXT & ~filters.COMMAND, choose_exam_date)],
-        CHOOSING_EXAM_ACTION: [MessageHandler(filters.TEXT & ~filters.COMMAND, choose_exam_action)],
+        CHOOSING_EXAM_ACTION: [
+            CallbackQueryHandler(start_exam_print_from_inline, pattern=r"^print_exam:\d+$"),
+            MessageHandler(filters.TEXT & ~filters.COMMAND, choose_exam_action),
+        ],
         CHOOSING_EXAM_ANSWER_INCLUDE: [MessageHandler(filters.TEXT & ~filters.COMMAND, choose_exam_answer_include)],
         CHOOSING_EXAM_QUANTITY: [MessageHandler(filters.TEXT & ~filters.COMMAND, choose_exam_quantity)],
         WAITING_EXAM_QUANTITY_CUSTOM: [MessageHandler(filters.TEXT & ~filters.COMMAND, receive_exam_quantity_custom)],
@@ -357,7 +361,10 @@ order_conv = ConversationHandler(
         CHOOSING_KONKUR_YEAR: [MessageHandler(filters.TEXT & ~filters.COMMAND, choose_konkur_year)],
         CHOOSING_KONKUR_SESSION: [MessageHandler(filters.TEXT & ~filters.COMMAND, choose_konkur_session)],
         CHOOSING_KONKUR_SUBJECT: [MessageHandler(filters.TEXT & ~filters.COMMAND, choose_konkur_subject)],
-        CHOOSING_KONKUR_ACTION: [MessageHandler(filters.TEXT & ~filters.COMMAND, choose_konkur_action)],
+        CHOOSING_KONKUR_ACTION: [
+            CallbackQueryHandler(start_exam_print_from_inline, pattern=r"^print_exam:\d+$"),
+            MessageHandler(filters.TEXT & ~filters.COMMAND, choose_konkur_action),
+        ],
 
         CHOOSING_EXAM_FINAL_ARCHIVE: [MessageHandler(filters.TEXT & ~filters.COMMAND, choose_final_exam_archive)],
 
