@@ -93,6 +93,38 @@ class RequestedFeatureTests(unittest.TestCase):
         self.assertEqual(handlers.PAYMENT_PROMPT_TIMEOUT_SECONDS, 60 * 60)
         self.assertEqual(JOB_PAYMENT_TIMEOUT, 60 * 60)
 
+    def test_pickup_payment_prompt_contains_address_and_hours(self):
+        message = SimpleNamespace(
+            from_user=SimpleNamespace(id=9001),
+            reply_text=AsyncMock(),
+        )
+        context = SimpleNamespace(user_data={
+            "checkout": {"delivery": "تحویل حضوری", "price": 120000}
+        })
+        from unittest.mock import patch
+        with patch("config.CARD_NUMBER", "1111222233334444"), \
+             patch("config.CARD_HOLDER", "چاپ آلما"):
+            asyncio.run(handlers._send_payment_prompt(message, context, user_id=9001))
+        sent_text = message.reply_text.await_args.args[0]
+        self.assertIn("میدان کاخ، پاساژ سرمایه، طبقه همکف، واحد ۱۶، چاپ آلما", sent_text)
+        self.assertIn("۱۱:۰۰ تا ۱۷:۳۰", sent_text)
+
+    def test_shipped_payment_prompt_does_not_contain_pickup_address(self):
+        message = SimpleNamespace(
+            from_user=SimpleNamespace(id=9002),
+            reply_text=AsyncMock(),
+        )
+        context = SimpleNamespace(user_data={
+            "checkout": {"delivery": "ارسال به آدرس شخصی", "price": 120000}
+        })
+        from unittest.mock import patch
+        with patch("config.CARD_NUMBER", "1111222233334444"), \
+             patch("config.CARD_HOLDER", "چاپ آلما"):
+            asyncio.run(handlers._send_payment_prompt(message, context, user_id=9002))
+        sent_text = message.reply_text.await_args.args[0]
+        self.assertNotIn("میدان کاخ", sent_text)
+        self.assertNotIn("۱۱:۰۰ تا ۱۷:۳۰", sent_text)
+
 
 class DraftCancellationTests(unittest.IsolatedAsyncioTestCase):
     async def test_cancel_clears_only_matching_unpaid_draft(self):
@@ -128,6 +160,37 @@ class DraftCancellationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(user_data["checkout_generation"], 7)
         self.assertEqual(user_data["user_profile"], {"full_name": "Keep me"})
         message.reply_text.assert_awaited_once()
+
+    async def test_cancel_refuses_when_a_real_order_receipt_exists(self):
+        message = SimpleNamespace(
+            chat=SimpleNamespace(type="private"),
+            chat_id=123,
+            edit_reply_markup=AsyncMock(),
+            reply_text=AsyncMock(),
+        )
+        query = SimpleNamespace(
+            data="checkout_cancel:7",
+            from_user=SimpleNamespace(id=123),
+            message=message,
+            answer=AsyncMock(),
+        )
+        update = SimpleNamespace(callback_query=query)
+        user_data = {
+            "payment_prompt_cycle": 7,
+            "payment_prompt_expired": True,
+            "payment_prompt_notified": True,
+            "receipt_order_id": 88,
+            "cart": [{"type": "custom"}],
+            "checkout": {"price": 1000},
+        }
+        context = SimpleNamespace(user_data=user_data)
+
+        await handlers.cancel_incomplete_checkout(update, context)
+
+        self.assertEqual(user_data["receipt_order_id"], 88)
+        self.assertIn("cart", user_data)
+        self.assertIn("checkout", user_data)
+        message.reply_text.assert_not_awaited()
 
     async def test_old_cancel_button_cannot_clear_a_newer_checkout(self):
         message = SimpleNamespace(
