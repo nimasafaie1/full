@@ -176,8 +176,8 @@ class RequestedFeatureTests(unittest.TestCase):
 
         keyboard = keyboards.chapter_keyboard("دوازدهم", "امامی")
         labels = [row[0] for row in keyboard.keyboard]
-        self.assertEqual(labels[3], keyboards.EMAMI_CHEMISTRY_COLLECTION_BUTTON)
-        self.assertNotEqual(labels[3], labels[0])
+        self.assertEqual(labels[3].text, keyboards.EMAMI_CHEMISTRY_COLLECTION_BUTTON)
+        self.assertNotEqual(labels[3].text, labels[0].text)
 
     def test_emami_upload_conversation_is_in_persistence_allowlist(self):
         source = (Path(__file__).resolve().parents[1] / "bot.py").read_text(encoding="utf-8")
