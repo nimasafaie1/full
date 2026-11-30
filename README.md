@@ -48,7 +48,16 @@ Generate a Fernet key locally and store it only in the protected `.env` file:
 python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
 ```
 
-Keep a separate offline copy of this key. Daily backups are sent to the management group as `.db.enc`; the bot will not send an unencrypted database if the key is missing or invalid.
+Keep a separate offline copy of this key. Daily backups and order reports are sent to the management group as encrypted `.enc` files; the bot will not send a raw database or customer report if the key is missing or invalid.
+
+Decrypt an export locally with:
+
+```bash
+python decrypt_export.py backup_YYYY-MM-DD.db.enc --output orders.db
+python decrypt_export.py report_YYYY-MM-DD.xlsx.enc --output report.xlsx
+```
+
+Keep decrypted files outside the Git repository and delete them securely when no longer needed.
 
 ### A6 order documents
 
