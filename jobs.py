@@ -24,6 +24,7 @@ from database import (
     get_orphan_orders_older_than,
     delete_order_if_orphan,
     claim_checkout_reminder,
+    release_checkout_reminder,
 )
 
 logger = logging.getLogger(__name__)
@@ -406,6 +407,11 @@ async def checkout_draft_maintenance(context):
                 ]]),
             )
         except Exception as exc:
-            # ارسال نامطمئن را دوباره تکرار نمی‌کنیم؛ ممکن است Telegram پیام را
-            # دریافت کرده باشد ولی پاسخ شبکه به ربات نرسیده باشد.
-            logger.warning("ارسال یادآوری پرداخت به کاربر %s ناموفق یا نامطمئن بود؛ برای جلوگیری از پیام تکراری دوباره ارسال نمی‌شود: %s", user_id, exc)
+            # اگر Telegram خطا برگرداند، claim آزاد می‌شود تا اجرای بعدی job
+            # بتواند دوباره تلاش کند. پس از ارسال موفق، claim در SQLite باقی می‌ماند.
+            data["payment_prompt_notified"] = False
+            try:
+                release_checkout_reminder(int(user_id), cycle)
+            except Exception:
+                logger.exception("آزادسازی claim یادآوری پرداخت برای کاربر %s ناموفق بود", user_id)
+            logger.warning("ارسال یادآوری پرداخت به کاربر %s ناموفق بود؛ تلاش بعدی انجام می‌شود: %s", user_id, exc)
