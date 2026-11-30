@@ -1057,85 +1057,90 @@ def _payment_order_rows(cursor, payment_id):
 def mark_order_ready_for_pickup(payment_id):
     """مرحله آماده‌تحویل فقط برای سفارش تحویل حضوری."""
     conn = connect()
-    cursor = conn.cursor()
-    cursor.execute("BEGIN IMMEDIATE")
-    payment = cursor.execute("SELECT confirmed, rejected, ready_for_pickup FROM payments WHERE id = ?", (payment_id,)).fetchone()
-    orders = _payment_order_rows(cursor, payment_id)
-    valid = bool(payment and payment[0] and not payment[1] and not payment[2] and orders
-                 and all(row[1] == "تحویل حضوری" for row in orders))
-    if valid:
-        cursor.execute("UPDATE payments SET ready_for_pickup = 1 WHERE id = ?", (payment_id,))
-        cursor.executemany("UPDATE orders SET status = 'آماده تحویل' WHERE id = ?", [(row[0],) for row in orders])
-    conn.commit()
-    conn.close()
-    return valid
-
+    try:
+        cursor = conn.cursor()
+        cursor.execute("BEGIN IMMEDIATE")
+        payment = cursor.execute(
+            "SELECT confirmed, rejected, ready_for_pickup FROM payments WHERE id = ?",
+            (payment_id,),
+        ).fetchone()
+        orders = _payment_order_rows(cursor, payment_id)
+        valid = bool(
+            payment and payment[0] and not payment[1] and not payment[2] and orders
+            and all(row[1] == "تحویل حضوری" for row in orders)
+        )
+        if valid:
+            cursor.execute("UPDATE payments SET ready_for_pickup = 1 WHERE id = ?", (payment_id,))
+            cursor.executemany(
+                "UPDATE orders SET status = 'آماده تحویل' WHERE id = ?",
+                [(row[0],) for row in orders],
+            )
+        conn.commit()
+        return valid
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
 
 def mark_order_handed_over(payment_id):
     """ثبت تحویل حضوری پس از آماده‌تحویل‌شدن سفارش."""
     conn = connect()
-    cursor = conn.cursor()
-    cursor.execute("BEGIN IMMEDIATE")
-    payment = cursor.execute("SELECT confirmed, rejected, ready_for_pickup, handed_over FROM payments WHERE id = ?", (payment_id,)).fetchone()
-    orders = _payment_order_rows(cursor, payment_id)
-    valid = bool(payment and payment[0] and not payment[1] and payment[2] and not payment[3]
-                 and orders and all(row[1] == "تحویل حضوری" for row in orders))
-    if valid:
-        cursor.execute("UPDATE payments SET handed_over = 1 WHERE id = ?", (payment_id,))
-        cursor.executemany("UPDATE orders SET status = 'تحویل حضوری انجام شد' WHERE id = ?", [(row[0],) for row in orders])
-    conn.commit()
-    conn.close()
-    return valid
-
+    try:
+        cursor = conn.cursor()
+        cursor.execute("BEGIN IMMEDIATE")
+        payment = cursor.execute(
+            "SELECT confirmed, rejected, ready_for_pickup, handed_over FROM payments WHERE id = ?",
+            (payment_id,),
+        ).fetchone()
+        orders = _payment_order_rows(cursor, payment_id)
+        valid = bool(
+            payment and payment[0] and not payment[1] and payment[2] and not payment[3]
+            and orders and all(row[1] == "تحویل حضوری" for row in orders)
+        )
+        if valid:
+            cursor.execute("UPDATE payments SET handed_over = 1 WHERE id = ?", (payment_id,))
+            cursor.executemany(
+                "UPDATE orders SET status = 'تحویل حضوری انجام شد' WHERE id = ?",
+                [(row[0],) for row in orders],
+            )
+        conn.commit()
+        return valid
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
 
 def mark_order_shipped(payment_id):
     """ثبت ارسال فقط برای سفارش‌های غیرحضوری و پس از تأیید پرداخت."""
     conn = connect()
-    cursor = conn.cursor()
-    cursor.execute("BEGIN IMMEDIATE")
-    payment = cursor.execute("SELECT confirmed, rejected, shipped FROM payments WHERE id = ?", (payment_id,)).fetchone()
-    orders = _payment_order_rows(cursor, payment_id)
-    shipping_methods = {"ارسال به آموزشگاه پگاه و پویا", "ارسال به آدرس شخصی"}
-    valid = bool(payment and payment[0] and not payment[1] and not payment[2]
-                 and orders and all(row[1] in shipping_methods for row in orders))
-    if valid:
-        cursor.execute("UPDATE payments SET shipped = 1 WHERE id = ?", (payment_id,))
-        cursor.executemany("UPDATE orders SET status = 'ارسال شد' WHERE id = ?", [(row[0],) for row in orders])
-    conn.commit()
-    conn.close()
-    return valid
-
-
-def get_order_by_id(order_id):
-    conn = connect()
-    conn.row_factory = sqlite3.Row
-    row = conn.execute("SELECT * FROM orders WHERE id = ?", (order_id,)).fetchone()
-    conn.close()
-    return dict(row) if row else None
-
-
-# ================================================================
-# توابع آزمون‌ها
-# ================================================================
-
-def save_exam(provider, subject, grade, exam_date,
-              question_file_id=None, question_pages=None,
-              answer_file_id=None, answer_pages=None,
-              question_file_unique_id=None):
-    conn = connect()
-    cursor = conn.cursor()
-    cursor.execute("""
-        INSERT INTO exams
-        (provider, subject, grade, exam_date, question_file_id, question_pages,
-         answer_file_id, answer_pages, question_file_unique_id)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-    """, (provider, subject, grade, exam_date, question_file_id, question_pages,
-          answer_file_id, answer_pages, question_file_unique_id))
-    exam_id = cursor.lastrowid
-    conn.commit()
-    conn.close()
-    return exam_id
-
+    try:
+        cursor = conn.cursor()
+        cursor.execute("BEGIN IMMEDIATE")
+        payment = cursor.execute(
+            "SELECT confirmed, rejected, shipped FROM payments WHERE id = ?",
+            (payment_id,),
+        ).fetchone()
+        orders = _payment_order_rows(cursor, payment_id)
+        shipping_methods = {"ارسال به آموزشگاه پگاه و پویا", "ارسال به آدرس شخصی"}
+        valid = bool(
+            payment and payment[0] and not payment[1] and not payment[2]
+            and orders and all(row[1] in shipping_methods for row in orders)
+        )
+        if valid:
+            cursor.execute("UPDATE payments SET shipped = 1 WHERE id = ?", (payment_id,))
+            cursor.executemany(
+                "UPDATE orders SET status = 'ارسال شد' WHERE id = ?",
+                [(row[0],) for row in orders],
+            )
+        conn.commit()
+        return valid
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
 
 def next_checkout_cycle(telegram_id: int) -> int:
     """Allocate a monotonically increasing checkout cycle, durable across restarts."""
