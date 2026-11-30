@@ -886,69 +886,75 @@ def count_new_users(date_str=None):
 def save_order_with_items(user_id, items, delivery, address, phone, price,
                             discount_code=None, discount_amount=0):
     conn = connect()
-    cursor = conn.cursor()
-
-    cursor.execute("""
-        INSERT INTO orders
-        (user_id, copies, delivery, address, price, phone, discount_code, discount_amount)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    """, (user_id, len(items), delivery, address, price, phone, discount_code, discount_amount))
-
-    order_id = cursor.lastrowid
-
-    for item in items:
+    try:
+        cursor = conn.cursor()
+        cursor.execute("BEGIN IMMEDIATE")
         cursor.execute("""
-            INSERT INTO order_items
-            (order_id, teacher, grade, chapter, print_type, price, pages, file_name,
-             binding, quantity, item_type, provider, subject, exam_id, analytics_session_id)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """, (
-            order_id,
-            item.get("teacher"),
-            item.get("grade"),
-            item.get("chapter"),
-            item.get("print_type"),
-            item.get("price"),
-            item.get("pages"),
-            item.get("file_name"),
-            item.get("binding"),
-            item.get("quantity", 1),
-            item.get("type"),
-            item.get("provider"),
-            item.get("subject"),
-            str(item.get("exam_id")) if item.get("exam_id") is not None else None,
-            item.get("_analytics_session_id"),
-        ))
+            INSERT INTO orders
+            (user_id, copies, delivery, address, price, phone, discount_code, discount_amount)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        """, (user_id, len(items), delivery, address, price, phone, discount_code, discount_amount))
 
-    conn.commit()
-    conn.close()
-    return order_id
+        order_id = cursor.lastrowid
+        for item in items:
+            cursor.execute("""
+                INSERT INTO order_items
+                (order_id, teacher, grade, chapter, print_type, price, pages, file_name,
+                 binding, quantity, item_type, provider, subject, exam_id, analytics_session_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (
+                order_id,
+                item.get("teacher"),
+                item.get("grade"),
+                item.get("chapter"),
+                item.get("print_type"),
+                item.get("price"),
+                item.get("pages"),
+                item.get("file_name"),
+                item.get("binding"),
+                item.get("quantity", 1),
+                item.get("type"),
+                item.get("provider"),
+                item.get("subject"),
+                str(item.get("exam_id")) if item.get("exam_id") is not None else None,
+                item.get("_analytics_session_id"),
+            ))
 
+        conn.commit()
+        return order_id
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
 
 def save_payment(order_id, user_chat_id, group_message_id):
     if isinstance(order_id, (list, tuple)):
         order_id = ",".join(str(i) for i in order_id)
     conn = connect()
-    cursor = conn.cursor()
-    cursor.execute("BEGIN IMMEDIATE")
-    cursor.execute("""
-        INSERT INTO payments (order_id, user_chat_id, group_message_id)
-        VALUES (?, ?, ?)
-    """, (order_id, user_chat_id, group_message_id))
-    payment_id = cursor.lastrowid
-    # شروع تلاش جایگزین باید وضعیت قدیمی «پرداخت رد شد» را از سفارش بردارد.
-    order_ids = [int(x) for x in str(order_id).split(",") if x.strip().isdigit()]
-    if order_ids:
-        placeholders = ",".join("?" for _ in order_ids)
-        cursor.execute(
-            f"UPDATE orders SET status = 'در انتظار پرداخت' "
-            f"WHERE id IN ({placeholders}) AND status = 'پرداخت رد شد'",
-            order_ids,
-        )
-    conn.commit()
-    conn.close()
-    return payment_id
-
+    try:
+        cursor = conn.cursor()
+        cursor.execute("BEGIN IMMEDIATE")
+        cursor.execute("""
+            INSERT INTO payments (order_id, user_chat_id, group_message_id)
+            VALUES (?, ?, ?)
+        """, (order_id, user_chat_id, group_message_id))
+        payment_id = cursor.lastrowid
+        order_ids = [int(x) for x in str(order_id).split(",") if x.strip().isdigit()]
+        if order_ids:
+            placeholders = ",".join("?" for _ in order_ids)
+            cursor.execute(
+                f"UPDATE orders SET status = 'در انتظار پرداخت' "
+                f"WHERE id IN ({placeholders}) AND status = 'پرداخت رد شد'",
+                order_ids,
+            )
+        conn.commit()
+        return payment_id
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
 
 def get_payment_by_id(payment_id):
     conn = connect()
@@ -983,53 +989,61 @@ def get_payment_by_order(order_id):
 
 
 def reject_payment(payment_id, reason):
-    """رد اتمیک یک تلاش پرداختِ تأییدنشده؛ در صورت تکرار False برمی‌گرداند."""
+    """Reject one unconfirmed payment attempt atomically."""
     conn = connect()
-    cursor = conn.cursor()
-    cursor.execute("BEGIN IMMEDIATE")
-    cursor.execute(
-        "UPDATE payments SET rejected = 1, rejection_reason = ?, rejected_at = CURRENT_TIMESTAMP "
-        "WHERE id = ? AND confirmed = 0 AND COALESCE(rejected, 0) = 0",
-        (reason, payment_id),
-    )
-    changed = cursor.rowcount == 1
-    if changed:
-        row = cursor.execute("SELECT order_id FROM payments WHERE id = ?", (payment_id,)).fetchone()
-        order_ids = [int(x) for x in str(row[0]).split(",") if x.strip().isdigit()] if row else []
-        if order_ids:
-            placeholders = ",".join("?" for _ in order_ids)
-            cursor.execute(
-                f"UPDATE orders SET status = 'پرداخت رد شد' WHERE id IN ({placeholders})",
-                order_ids,
-            )
-    conn.commit()
-    conn.close()
-    return changed
-
+    try:
+        cursor = conn.cursor()
+        cursor.execute("BEGIN IMMEDIATE")
+        cursor.execute(
+            "UPDATE payments SET rejected = 1, rejection_reason = ?, rejected_at = CURRENT_TIMESTAMP "
+            "WHERE id = ? AND confirmed = 0 AND COALESCE(rejected, 0) = 0",
+            (reason, payment_id),
+        )
+        changed = cursor.rowcount == 1
+        if changed:
+            row = cursor.execute("SELECT order_id FROM payments WHERE id = ?", (payment_id,)).fetchone()
+            order_ids = [int(x) for x in str(row[0]).split(",") if x.strip().isdigit()] if row else []
+            if order_ids:
+                placeholders = ",".join("?" for _ in order_ids)
+                cursor.execute(
+                    f"UPDATE orders SET status = 'پرداخت رد شد' WHERE id IN ({placeholders})",
+                    order_ids,
+                )
+        conn.commit()
+        return changed
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
 
 def confirm_payment(payment_id):
-    """فقط پرداخت را تأیید می‌کند؛ هیچ مرحله‌ای از آماده‌سازی/تحویل را جلو نمی‌برد."""
+    """Confirm one un-rejected payment attempt atomically."""
     conn = connect()
-    cursor = conn.cursor()
-    cursor.execute("BEGIN IMMEDIATE")
-    cursor.execute(
-        "UPDATE payments SET confirmed = 1 WHERE id = ? AND COALESCE(rejected, 0) = 0 AND confirmed = 0",
-        (payment_id,),
-    )
-    changed = cursor.rowcount == 1
-    if changed:
-        row = cursor.execute("SELECT order_id FROM payments WHERE id = ?", (payment_id,)).fetchone()
-        order_ids = [int(x) for x in str(row[0]).split(",") if x.strip().isdigit()] if row else []
-        if order_ids:
-            placeholders = ",".join("?" for _ in order_ids)
-            cursor.execute(
-                f"UPDATE orders SET status = 'پرداخت تایید شد' WHERE id IN ({placeholders})",
-                order_ids,
-            )
-    conn.commit()
-    conn.close()
-    return changed
-
+    try:
+        cursor = conn.cursor()
+        cursor.execute("BEGIN IMMEDIATE")
+        cursor.execute(
+            "UPDATE payments SET confirmed = 1 WHERE id = ? AND COALESCE(rejected, 0) = 0 AND confirmed = 0",
+            (payment_id,),
+        )
+        changed = cursor.rowcount == 1
+        if changed:
+            row = cursor.execute("SELECT order_id FROM payments WHERE id = ?", (payment_id,)).fetchone()
+            order_ids = [int(x) for x in str(row[0]).split(",") if x.strip().isdigit()] if row else []
+            if order_ids:
+                placeholders = ",".join("?" for _ in order_ids)
+                cursor.execute(
+                    f"UPDATE orders SET status = 'پرداخت تایید شد' WHERE id IN ({placeholders})",
+                    order_ids,
+                )
+        conn.commit()
+        return changed
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
 
 def _payment_order_rows(cursor, payment_id):
     row = cursor.execute("SELECT order_id FROM payments WHERE id = ?", (payment_id,)).fetchone()
