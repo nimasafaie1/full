@@ -218,7 +218,7 @@ class CheckoutDraftTests(unittest.TestCase):
         markup = message.reply_text.await_args.kwargs["reply_markup"]
         self.assertEqual(
             markup.inline_keyboard[0][0].callback_data,
-            handlers.CHECKOUT_RESUME_CALLBACK,
+            f"{handlers.CHECKOUT_RESUME_CALLBACK}:1",
         )
 
     def test_analytics_are_recorded_per_cart_item_without_order_id(self):
