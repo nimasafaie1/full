@@ -253,7 +253,7 @@ from keyboards import (
     final_exam_archive_from_label,
     _nav_rows,
 )
-from config import GROUP_ID, is_admin_user, is_owner_user
+from config import GROUP_ID, ADMIN_IDS, OWNER_IDS, is_admin_user, is_owner_user
 
 
 # ---------------------------------------------------------------------------
@@ -554,18 +554,27 @@ async def _send_payment_prompt(message, context, resumed=False, user_id=None):
 
     user_data = context.user_data
     user_data.setdefault("draft_created_at", datetime.now().timestamp())
-    cycle = int(user_data.get("payment_prompt_cycle", 0)) + 1
+    cycle = int(user_data.get("checkout_generation", 0)) + 1
+    user_data["checkout_generation"] = cycle
     user_data["payment_prompt_cycle"] = cycle
     if user_id is None:
         user = getattr(message, "from_user", None)
         user_id = getattr(user, "id", None)
     checkout = user_data.get("checkout") or {}
+    pickup_info = ""
+    if checkout.get("delivery") == "تحویل حضوری":
+        pickup_info = (
+            "\n\n🏪 محل تحویل حضوری:\n"
+            "میدان کاخ، پاساژ سرمایه، طبقه همکف، واحد ۱۶، چاپ آلما\n"
+            "🕚 ساعت مراجعه: همه‌روزه از ۱۱:۰۰ تا ۱۷:۳۰"
+        )
     if not CARD_NUMBER:
         text = (
             "✅ اطلاعات سفارش شما ثبت شد.\n\n"
             f"💳 مبلغ نهایی {format_price(checkout.get('price'))} — "
             "شماره کارت در حال حاضر تنظیم نشده است؛ لطفاً برای دریافت شماره کارت "
             "با پشتیبانی تماس بگیرید."
+            + pickup_info
         )
     else:
         card_line = f"به نام: {CARD_HOLDER}\n" if CARD_HOLDER else ""
@@ -577,6 +586,7 @@ async def _send_payment_prompt(message, context, resumed=False, user_id=None):
             f"{card_line}\n"
             "بعد از واریز، لطفاً عکس فیش/رسید واریزی رو همین‌جا ارسال کنید.\n"
             "⏰ مهلت ارسال رسید: ۶۰ دقیقه"
+            + pickup_info
         )
     try:
         await message.reply_text(text, reply_markup=restart_keyboard())
@@ -771,7 +781,10 @@ async def restart_order(update: Update, context: ContextTypes.DEFAULT_TYPE):
     بنابراین ثبت‌نام از این مسیر انجام نمی‌شود و کاربر به /start هدایت می‌گردد
     (مرحله‌ی NAME متعلق به registration_conv است، نه order_conv).
     """
+    checkout_generation = context.user_data.get("checkout_generation", 0)
     context.user_data.clear()
+    if checkout_generation:
+        context.user_data["checkout_generation"] = checkout_generation
 
     user = update.effective_user
     if user is not None and not get_user(user.id):
@@ -3182,6 +3195,60 @@ def _clear_receipt_data(context: ContextTypes.DEFAULT_TYPE):
         "draft_created_at", "draft_last_activity_at",
     ):
         context.user_data.pop(key, None)
+
+
+async def cancel_incomplete_checkout(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Cancel only the matching unpaid draft; never touch persisted orders/payments."""
+    query = update.callback_query
+    if query is None:
+        return ConversationHandler.END
+
+    try:
+        requested_cycle = int((query.data or "").split(":", 1)[1])
+    except (IndexError, TypeError, ValueError):
+        await query.answer("درخواست معتبر نیست.", show_alert=True)
+        return ConversationHandler.END
+
+    data = context.user_data
+    current_cycle = int(data.get("payment_prompt_cycle") or 0)
+    if (
+        requested_cycle <= 0
+        or requested_cycle != current_cycle
+        or not data.get("payment_prompt_expired")
+        or not data.get("payment_prompt_notified")
+    ):
+        await query.answer("این دکمه مربوط به سفارش قبلی است.", show_alert=True)
+        try:
+            await query.message.edit_reply_markup(reply_markup=None)
+        except Exception:
+            logger.debug("حذف دکمه لغو قدیمی ناموفق بود", exc_info=True)
+        return ConversationHandler.END
+
+    # رسیدی که سفارش واقعی ساخته باشد، تحت هیچ شرایطی از این مسیر لغو نمی‌شود.
+    if data.get("receipt_order_id") is not None or data.get("receipt_processing_at"):
+        await query.answer("این سفارش وارد مرحله ثبت رسید شده و از این دکمه قابل لغو نیست.", show_alert=True)
+        return ConversationHandler.END
+
+    if not isinstance(data.get("cart"), list) or not data.get("cart"):
+        await query.answer("سبد سفارش قبلاً پاک شده است.", show_alert=True)
+        try:
+            await query.message.edit_reply_markup(reply_markup=None)
+        except Exception:
+            pass
+        return ConversationHandler.END
+
+    await query.answer("سفارش پرداخت‌نشده لغو شد.")
+    _clear_receipt_data(context)
+    try:
+        await query.message.edit_reply_markup(reply_markup=None)
+    except Exception:
+        logger.debug("حذف دکمه‌های یادآوری پس از لغو ناموفق بود", exc_info=True)
+
+    await query.message.reply_text(
+        "✅ سفارش پرداخت‌نشدهٔ قبلی لغو شد. سفارش‌ها و پرداخت‌های ثبت‌شدهٔ قبلی شما تغییری نکردند.",
+        reply_markup=main_keyboard(),
+    )
+    return ConversationHandler.END
 
 
 async def cancel(update: Update, context: ContextTypes.DEFAULT_TYPE):
