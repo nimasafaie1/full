@@ -65,9 +65,13 @@ class RequestedFeatureTests(unittest.TestCase):
         from cryptography.fernet import Fernet
         import jobs
 
+        import sqlite3
         jobs.DB_NAME = database.DB_NAME
-        plaintext = b"customer database test fixture"
-        Path(database.DB_NAME).write_bytes(plaintext)
+        conn = sqlite3.connect(database.DB_NAME)
+        conn.execute("CREATE TABLE IF NOT EXISTS backup_fixture (value TEXT)")
+        conn.execute("INSERT INTO backup_fixture(value) VALUES ('customer database test fixture')")
+        conn.commit()
+        conn.close()
         key = Fernet.generate_key()
         captured = []
 
@@ -80,8 +84,15 @@ class RequestedFeatureTests(unittest.TestCase):
             asyncio.run(jobs.daily_backup(context))
 
         self.assertEqual(len(captured), 1)
-        self.assertNotEqual(captured[0], plaintext)
-        self.assertEqual(Fernet(key).decrypt(captured[0]), plaintext)
+        self.assertNotIn(b"customer database test fixture", captured[0])
+        decrypted = Fernet(key).decrypt(captured[0])
+        with tempfile.NamedTemporaryFile(suffix=".db") as restored:
+            restored.write(decrypted)
+            restored.flush()
+            restored_conn = sqlite3.connect(restored.name)
+            value = restored_conn.execute("SELECT value FROM backup_fixture ORDER BY rowid DESC LIMIT 1").fetchone()[0]
+            restored_conn.close()
+        self.assertEqual(value, "customer database test fixture")
 
 
     def test_a6_documents_include_shipping_label_only_for_shipped_orders(self):
