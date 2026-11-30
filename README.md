@@ -14,6 +14,7 @@ Required settings:
 - `GROUP_ID`: private management group ID.
 - `ADMIN_IDS` and `OWNER_IDS`: comma-separated Telegram numeric user IDs.
 - `CARD_NUMBER` and `CARD_HOLDER`: payment details.
+- `BACKUP_ENCRYPTION_KEY`: Fernet key used to encrypt database backups before they are sent to the management group. Without it, the bot intentionally refuses to send a raw database backup.
 - `CHAPALMA_DB_NAME`: database path.
 - `CHAPALMA_PERSISTENCE_FILE`: persistent Telegram conversation/user-data path.
 - `EXAM_CHANNEL_ID`: optional exam channel ID. Set this only when the bot is an administrator in that channel and can edit channel messages.
@@ -38,6 +39,16 @@ For channel posts to receive a print button:
 - Make the bot a channel administrator with permission to edit messages.
 - Register the corresponding exam through the bot's exam-registration flow so its Telegram document ID can be matched to the catalog.
 - The customer must start the bot before a private order can be created. A channel button supplies a deep link for users who have not started it yet.
+
+### Encrypted database backups
+
+Generate a Fernet key locally and store it only in the protected `.env` file:
+
+```bash
+python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+```
+
+Keep a separate offline copy of this key. Daily backups are sent to the management group as `.db.enc`; the bot will not send an unencrypted database if the key is missing or invalid.
 
 ### A6 order documents
 
