@@ -14,6 +14,7 @@
 import logging
 import os
 import tempfile
+import sqlite3
 from datetime import datetime
 
 from config import GROUP_ID
@@ -65,10 +66,19 @@ async def daily_backup(context):
     try:
         from cryptography.fernet import Fernet
         cipher = Fernet(key.encode("ascii"))
-        with open(DB_NAME, "rb") as source:
-            encrypted = cipher.encrypt(source.read())
-
         with tempfile.TemporaryDirectory() as tmp_dir:
+            # SQLite backup API produces a consistent snapshot while writes continue.
+            snapshot_path = os.path.join(tmp_dir, f"snapshot_{today}.db")
+            source_conn = sqlite3.connect(DB_NAME)
+            snapshot_conn = sqlite3.connect(snapshot_path)
+            try:
+                source_conn.backup(snapshot_conn)
+            finally:
+                snapshot_conn.close()
+                source_conn.close()
+
+            with open(snapshot_path, "rb") as snapshot_file:
+                encrypted = cipher.encrypt(snapshot_file.read())
             encrypted_path = os.path.join(tmp_dir, f"backup_{today}.db.enc")
             with open(encrypted_path, "wb") as target:
                 target.write(encrypted)
