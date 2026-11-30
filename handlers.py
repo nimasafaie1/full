@@ -1976,30 +1976,40 @@ async def channel_exam_print_entry(update: Update, context: ContextTypes.DEFAULT
 
 
 async def attach_exam_print_button_to_channel_post(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Attach the print action to a registered question PDF posted in the exam channel."""
+    """Copy a registered exam PDF as a bot-authored post with its print button."""
     message = update.channel_post or update.effective_message
     document = getattr(message, "document", None) if message else None
     if document is None:
         return
+
     from database import get_exam_by_question_file
     exam = get_exam_by_question_file(
         file_id=document.file_id,
         file_unique_id=document.file_unique_id,
     )
     if not exam:
-        logger.info("فایل کانال آزمون با کاتالوگ ثبت‌شده تطبیق نداشت")
+        logger.info("فایل گروه/کانال آزمون با کاتالوگ ثبت‌شده تطبیق نداشت")
         return
+
     try:
-        await message.edit_reply_markup(
+        # Bot API cannot reliably add markup to a post authored by another admin.
+        # Copying creates a bot-authored PDF post with the inline keyboard attached.
+        await context.bot.copy_message(
+            chat_id=message.chat_id,
+            from_chat_id=message.chat_id,
+            message_id=message.message_id,
             reply_markup=InlineKeyboardMarkup([[
                 InlineKeyboardButton(
                     "🖨 پرینت این فایل",
                     callback_data=f"channel_print_exam:{exam['id']}",
                 )
-            ]])
+            ]]),
         )
     except Exception as exc:
-        logger.warning("افزودن دکمه چاپ به پیام کانال ممکن نشد: %s: %s", type(exc).__name__, exc)
+        logger.warning(
+            "کپی فایل آزمون با دکمه چاپ ممکن نشد: %s: %s",
+            type(exc).__name__, exc,
+        )
 
 
 async def start_exam_print_from_inline(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -3563,14 +3573,19 @@ def _clear_receipt_data(context: ContextTypes.DEFAULT_TYPE):
 
 
 async def cancel_incomplete_checkout(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Cancel only the matching unpaid draft; never touch persisted orders/payments."""
+    """Confirm cancellation, then clear only the matching unpaid draft."""
     query = update.callback_query
     if query is None:
         return ConversationHandler.END
 
     try:
-        requested_cycle = int((query.data or "").split(":", 1)[1])
-    except (IndexError, TypeError, ValueError):
+        action, cycle_text = (query.data or "").split(":", 1)
+        requested_cycle = int(cycle_text)
+    except (ValueError, TypeError):
+        await query.answer("درخواست معتبر نیست.", show_alert=True)
+        return ConversationHandler.END
+
+    if action not in {"checkout_cancel", "checkout_cancel_confirm", "checkout_cancel_keep"}:
         await query.answer("درخواست معتبر نیست.", show_alert=True)
         return ConversationHandler.END
 
@@ -3597,7 +3612,6 @@ async def cancel_incomplete_checkout(update: Update, context: ContextTypes.DEFAU
             logger.debug("حذف دکمه لغو قدیمی ناموفق بود", exc_info=True)
         return ConversationHandler.END
 
-    # رسیدی که سفارش واقعی ساخته باشد، تحت هیچ شرایطی از این مسیر لغو نمی‌شود.
     if data.get("receipt_order_id") is not None or data.get("receipt_processing_at"):
         await query.answer("این سفارش وارد مرحله ثبت رسید شده و از این دکمه قابل لغو نیست.", show_alert=True)
         return ConversationHandler.END
@@ -3608,6 +3622,32 @@ async def cancel_incomplete_checkout(update: Update, context: ContextTypes.DEFAU
             await query.message.edit_reply_markup(reply_markup=None)
         except Exception:
             pass
+        return ConversationHandler.END
+
+    if action == "checkout_cancel":
+        await query.answer()
+        confirmation = InlineKeyboardMarkup([
+            [InlineKeyboardButton("بله، سفارش لغو شود", callback_data=f"checkout_cancel_confirm:{requested_cycle}")],
+            [InlineKeyboardButton("نه، سفارش باقی بماند", callback_data=f"checkout_cancel_keep:{requested_cycle}")],
+        ])
+        try:
+            await query.message.edit_reply_markup(reply_markup=confirmation)
+        except Exception:
+            logger.exception("نمایش تأیید لغو سفارش ناموفق بود")
+            await query.message.reply_text("برای لغو سفارش دوباره تلاش کنید.")
+            return ConversationHandler.END
+        await query.message.reply_text(
+            "⚠️ آیا مطمئن هستید که می‌خواهید فقط پیش‌فاکتور پرداخت‌نشده را لغو کنید؟ "
+            "سفارش‌ها و پرداخت‌های ثبت‌شده قبلی شما دست‌نخورده می‌مانند."
+        )
+        return ConversationHandler.END
+
+    if action == "checkout_cancel_keep":
+        await query.answer("سفارش شما حفظ شد.")
+        try:
+            await query.message.edit_reply_markup(reply_markup=None)
+        except Exception:
+            logger.debug("حذف دکمه‌های تأیید لغو ناموفق بود", exc_info=True)
         return ConversationHandler.END
 
     await query.answer("سفارش پرداخت‌نشده لغو شد.")
@@ -3650,8 +3690,9 @@ async def cancel(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 PAYMENT_REJECTION_REASONS = {
     "unreadable": "فیش ناخوانا",
+    "invalid": "فیش نامعتبر",
     "amount_less": "مبلغ کمتر",
-    "invalid": "فیش نامعتبر است",
+    "amount_more": "مبلغ بیشتر",
 }
 
 
@@ -3671,6 +3712,10 @@ def _payment_rejection_customer_message(reason_key: str, order_id: int) -> str:
             "این رسید برای تأیید پرداخت این سفارش قابل استفاده نیست. "
             "لطفاً رسید مربوط به همین سفارش را بررسی و تصویر صحیح را ارسال کنید. "
             "اگر فکر می‌کنید پرداخت را درست انجام داده‌اید، با پشتیبانی هماهنگ کنید."
+        ),
+        "amount_more": (
+            "مبلغ درج‌شده در رسید از مبلغ سفارش بیشتر است. "
+            "لطفاً پیش از ارسال رسید جدید، مبلغ را با پشتیبانی هماهنگ کنید."
         ),
     }
     explanation = explanations.get(reason_key, "لطفاً اطلاعات پرداخت را بررسی و با پشتیبانی هماهنگ کنید.")
