@@ -264,7 +264,7 @@ def _support_contact_suffix() -> str:
     ids = sorted(set(ADMIN_IDS) | set(OWNER_IDS))
     if not ids:
         return "\n\nلطفاً از طریق راه ارتباطی رسمی چاپ آلما پیگیری کنید."
-    return  "\n\nشناسه تلگرام ادمین برای پیگیری: " + "، ".join(str(value) for value in ids)
+    return "\n\nشناسه تلگرام ادمین برای پیگیری: " + "، ".join(str(value) for value in ids)
 
 
 # ---------------------------------------------------------------------------
@@ -3568,6 +3568,14 @@ async def cancel_incomplete_checkout(update: Update, context: ContextTypes.DEFAU
         requested_cycle = int((query.data or "").split(":", 1)[1])
     except (IndexError, TypeError, ValueError):
         await query.answer("درخواست معتبر نیست.", show_alert=True)
+        return ConversationHandler.END
+
+    if (
+        query.message is None
+        or query.message.chat.type != "private"
+        or query.message.chat_id != query.from_user.id
+    ):
+        await query.answer("این دکمه فقط در گفتگوی خصوصی صاحب سفارش معتبر است.", show_alert=True)
         return ConversationHandler.END
 
     data = context.user_data
