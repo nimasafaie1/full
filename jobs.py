@@ -96,6 +96,7 @@ async def daily_report(context):
     try:
         with tempfile.TemporaryDirectory() as tmp_dir:
             path = os.path.join(tmp_dir, f"report_{today}.xlsx")
+            encrypted_path = path + ".enc"
             count = build_orders_excel(path, date_str=today)
 
             if count == 0:
@@ -105,12 +106,15 @@ async def daily_report(context):
                 )
                 return
 
-            with open(path, "rb") as f:
+            # گزارش روزانه شامل نام، تلفن و نشانی مشتریان است؛ خام ارسال نشود.
+            from security_utils import encrypt_file
+            encrypt_file(path, encrypted_path)
+            with open(encrypted_path, "rb") as f:
                 await context.bot.send_document(
                     chat_id=GROUP_ID,
                     document=f,
-                    filename=f"report_{today}.xlsx",
-                    caption=f"📊 گزارش پایان روز — {today} ({count} سفارش)"
+                    filename=f"report_{today}.xlsx.enc",
+                    caption=f"🔐 گزارش رمزگذاری‌شده پایان روز — {today} ({count} سفارش)"
                 )
     except Exception as exc:
         logger.error(
