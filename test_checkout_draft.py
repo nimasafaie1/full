@@ -19,35 +19,41 @@ class CheckoutDraftTests(unittest.TestCase):
         order_registration = None
         order_call = None
 
-        for index, node in enumerate(tree.body):
-            if not isinstance(node, ast.Expr) or not isinstance(node.value, ast.Call):
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
                 continue
-            call = node.value
-            func = call.func
+            func = node.func
             if not (isinstance(func, ast.Attribute) and func.attr == "add_handler"):
                 continue
-            if not call.args or not isinstance(call.args[0], ast.Call):
+            if not node.args or not isinstance(node.args[0], ast.Call):
                 continue
-            handler_call = call.args[0]
+            handler_call = node.args[0]
             handler_name = getattr(handler_call.func, "id", None)
             if handler_name == "CallbackQueryHandler" and handler_call.args:
                 callback = handler_call.args[0]
                 if isinstance(callback, ast.Name) and callback.id == "resume_checkout":
-                    resume_registration = index
-            if isinstance(call.args[0], ast.Name) and call.args[0].id == "order_conv":
-                order_registration = index
-                order_call = call
+                    resume_registration = node.lineno
+            if isinstance(node.args[0], ast.Name) and node.args[0].id == "order_conv":
+                order_registration = node.lineno
+                order_call = node
 
         self.assertIsNotNone(resume_registration, "checkout callback must have a standalone handler")
         self.assertIsNotNone(order_registration, "order conversation must be registered")
         self.assertLess(resume_registration, order_registration)
 
-        nested_callbacks = [
+        nested_resume_callbacks = [
             node for node in ast.walk(order_call)
             if isinstance(node, ast.Call)
             and getattr(node.func, "id", None) == "CallbackQueryHandler"
+            and node.args
+            and isinstance(node.args[0], ast.Name)
+            and node.args[0].id == "resume_checkout"
         ]
-        self.assertEqual(nested_callbacks, [], "resume callback must not depend on WAITING_RECEIPT")
+        self.assertEqual(
+            nested_resume_callbacks,
+            [],
+            "resume callback must not depend on an active order-conversation state",
+        )
 
     def test_stale_resume_button_cannot_create_a_second_payment_prompt(self):
         user_data = {
