@@ -408,7 +408,10 @@ app.add_handler(
 
 # لغو امن پیش‌فاکتور منقضی؛ مستقل از سفارش‌ها و پرداخت‌های ثبت‌شده.
 app.add_handler(
-    CallbackQueryHandler(cancel_incomplete_checkout, pattern=r"^checkout_cancel:\d+$")
+    CallbackQueryHandler(
+        cancel_incomplete_checkout,
+        pattern=r"^checkout_cancel(?::\d+|_(?:confirm|keep):\d+)$",
+    )
 )
 
 # دکمه کانال آزمون باید پیش از ConversationHandler خصوصی دریافت شود.
@@ -643,6 +646,7 @@ def _collect_allowed_states() -> dict:
         "resubmit_conv": set(resubmit_conv.states.keys()),
         "admin_exam_conv": set(admin_exam_conv.states.keys()),
         "admin_booklet_conv": set(admin_booklet_conv.states.keys()),
+        "emami_collection_conv": set(emami_collection_conv.states.keys()),
     }
 
 
