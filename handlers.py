@@ -609,6 +609,25 @@ async def resume_checkout(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return ConversationHandler.END
     await query.answer()
     user_data = context.user_data
+
+    # اگر دکمهٔ پیام انقضای قبلی دوباره فشرده شود، نباید یک پیش‌فاکتور
+    # و مهلت پرداخت تازهٔ دیگری ساخته شود. این وضعیت بعد از اولین ادامه
+    # با _send_payment_prompt ثبت می‌شود.
+    expires_at = user_data.get("payment_prompt_expires_at")
+    if expires_at and not user_data.get("payment_prompt_expired"):
+        try:
+            if datetime.now().timestamp() < float(expires_at):
+                await query.message.reply_text(
+                    "این سفارش قبلاً ادامه داده شده است. لطفاً اطلاعات پرداختِ پیام جدید را بررسی کنید."
+                )
+                try:
+                    await query.message.edit_reply_markup(reply_markup=None)
+                except Exception:
+                    logger.debug("حذف دکمهٔ ادامهٔ قدیمی ناموفق بود", exc_info=True)
+                return WAITING_RECEIPT
+        except (TypeError, ValueError):
+            logger.warning("زمان انقضای پرداخت نامعتبر است؛ ادامه سفارش با بررسی سبد انجام می‌شود")
+
     cart = user_data.get("cart")
     checkout = user_data.get("checkout")
     if not isinstance(cart, list) or not cart or not isinstance(checkout, dict):
