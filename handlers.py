@@ -1850,7 +1850,7 @@ async def admin_receive_emami_chemistry_file(update: Update, context: ContextTyp
         )
         return ADMIN_EMAMI_CHEMISTRY_FILE
 
-    file_name = document.file_name or "emami_chemistry_collection.pdf"
+    file_name = os.path.basename((document.file_name or "emami_chemistry_collection.pdf").replace("\\", "/")) or "emami_chemistry_collection.pdf"
     with tempfile.TemporaryDirectory() as tmp_dir:
         local_path = os.path.join(tmp_dir, file_name)
         if not await _safe_download(context.bot, document.file_id, local_path):
@@ -2794,7 +2794,7 @@ async def receive_file(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return WAITING_FILE
 
-    file_name = document.file_name or "file"
+    file_name = os.path.basename((document.file_name or "file").replace("\\", "/")) or "file"
 
     if document.file_size and document.file_size > MAX_FILE_SIZE_BYTES:
         await update.message.reply_text(
@@ -4756,7 +4756,7 @@ async def admin_receive_question_file(update: Update, context: ContextTypes.DEFA
         )
         return ADMIN_EXAM_QUESTION_FILE
 
-    file_name = document.file_name or "question.pdf"
+    file_name = os.path.basename((document.file_name or "question.pdf").replace("\\", "/")) or "question.pdf"
 
     with tempfile.TemporaryDirectory() as tmp_dir:
         local_path = os.path.join(tmp_dir, file_name)
@@ -4856,7 +4856,7 @@ async def admin_receive_answer_file(update: Update, context: ContextTypes.DEFAUL
         )
         return ADMIN_EXAM_ANSWER_FILE
 
-    file_name = document.file_name or "answer.pdf"
+    file_name = os.path.basename((document.file_name or "answer.pdf").replace("\\", "/")) or "answer.pdf"
 
     with tempfile.TemporaryDirectory() as tmp_dir:
         local_path = os.path.join(tmp_dir, file_name)
