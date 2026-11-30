@@ -362,7 +362,10 @@ async def checkout_draft_maintenance(context):
                 chat_id=user_id,
                 text="⏰ مهلت ۶۰ دقیقه‌ای ارسال فیش این سفارش تمام شد. اگر هنوز قصد تکمیل سفارش را دارید، می‌توانید سبد قبلی را ادامه دهید.",
                 reply_markup=InlineKeyboardMarkup([[
-                    InlineKeyboardButton("ادامه سفارش قبلی", callback_data=CHECKOUT_RESUME_CALLBACK)
+                    InlineKeyboardButton(
+                        "ادامه سفارش قبلی",
+                        callback_data=f"{CHECKOUT_RESUME_CALLBACK}:{data.get('payment_prompt_cycle') or 1}",
+                    )
                 ]]),
             )
             # اعلان فقط پس از ارسال موفق نهایی می‌شود؛ خطای موقت در اجرای بعدی job دوباره امتحان خواهد شد.
