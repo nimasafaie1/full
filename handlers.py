@@ -228,6 +228,7 @@ from keyboards import (
     exam_after_file_keyboard,
     PRINT_THIS_FILE_BUTTON,
     EMAMI_CHEMISTRY_COLLECTION_BUTTON,
+    PRINT_PENDING_FILE_BUTTON,
     exam_answer_keyboard,
     WITH_ANSWER_BUTTON,
     ONLY_QUESTION_BUTTON,
@@ -741,14 +742,27 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     except Exception:
         pass
 
+    for arg in getattr(context, "args", []) or []:
+        if arg.startswith("print_exam_"):
+            try:
+                context.user_data["pending_print_exam_id"] = int(arg.removeprefix("print_exam_"))
+            except ValueError:
+                context.user_data.pop("pending_print_exam_id", None)
+
     old_user = get_user(user.id)
 
     if old_user:
-        await update.message.reply_text(
-            "👋 خوش آمدید.\n\n"
-            "لطفاً نوع سفارش را انتخاب کنید:",
-            reply_markup=main_keyboard()
-        )
+        if context.user_data.get("pending_print_exam_id"):
+            await update.message.reply_text(
+                "فایل آزمون انتخاب شد. برای ادامه سفارش چاپ، دکمه زیر را بزنید:",
+                reply_markup=ReplyKeyboardMarkup([[PRINT_PENDING_FILE_BUTTON]], resize_keyboard=True),
+            )
+        else:
+            await update.message.reply_text(
+                "👋 خوش آمدید.\n\n"
+                "لطفاً نوع سفارش را انتخاب کنید:",
+                reply_markup=main_keyboard()
+            )
         return ConversationHandler.END
 
     await update.message.reply_text(
@@ -769,11 +783,18 @@ async def get_name(update: Update, context: ContextTypes.DEFAULT_TYPE):
         pass
     save_user(user.id, user.username, full_name, None)
 
-    await update.message.reply_text(
-        f"✅ نام شما ثبت شد:\n{full_name}\n\n"
-        "حالا می‌توانید سفارش خود را شروع کنید:",
-        reply_markup=main_keyboard()
-    )
+    if context.user_data.get("pending_print_exam_id"):
+        await update.message.reply_text(
+            f"✅ نام شما ثبت شد:\n{full_name}\n\n"
+            "فایل آزمون انتخاب شده است. برای ادامه سفارش چاپ، دکمه زیر را بزنید:",
+            reply_markup=ReplyKeyboardMarkup([[PRINT_PENDING_FILE_BUTTON]], resize_keyboard=True),
+        )
+    else:
+        await update.message.reply_text(
+            f"✅ نام شما ثبت شد:\n{full_name}\n\n"
+            "حالا می‌توانید سفارش خود را شروع کنید:",
+            reply_markup=main_keyboard()
+        )
 
     return ConversationHandler.END
 
@@ -1858,6 +1879,121 @@ def _exam_print_inline_keyboard(exam_id: int):
     ]])
 
 
+async def _begin_exam_print_flow(message, context: ContextTypes.DEFAULT_TYPE, exam: dict):
+    context.user_data["exam_browse"] = {
+        "provider": exam.get("provider"),
+        "subject": exam.get("subject"),
+        "grade": exam.get("grade"),
+        "exam": exam,
+        "answer_include": False,
+    }
+    if not _exam_question_pages_ready(exam):
+        await message.reply_text(EXAM_PAGES_MISSING_MESSAGE)
+        return CHOOSING_EXAM_ACTION
+
+    if exam.get("answer_file_id"):
+        await message.reply_text(
+            "📄 تعداد صفحات دفترچه سؤال: "
+            f"{exam.get('question_pages')}\n\nآیا پاسخنامه هم چاپ شود؟",
+            reply_markup=exam_answer_keyboard(),
+        )
+        return CHOOSING_EXAM_ANSWER_INCLUDE
+
+    units = math.ceil(int(exam["question_pages"]) / 2)
+    per_copy = get_exam_print_price_per_page("پشت‌ورو") * units
+    await message.reply_text(
+        "🖨 سفارش چاپ فایل آزمون\n"
+        f"📄 تعداد صفحات: {exam['question_pages']}\n"
+        f"💰 هزینه هر نسخه (سیاه‌وسفید، پشت‌ورو): {format_price(per_copy)}\n\n"
+        "تعداد نسخه را انتخاب کنید:",
+        reply_markup=exam_quantity_keyboard(),
+    )
+    return CHOOSING_EXAM_QUANTITY
+
+
+async def start_pending_exam_print(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if getattr(update.message, "text", None) != PRINT_PENDING_FILE_BUTTON:
+        return ConversationHandler.END
+    exam_id = context.user_data.pop("pending_print_exam_id", None)
+    if not exam_id:
+        await update.message.reply_text("درخواست چاپ معلقی پیدا نشد.", reply_markup=main_keyboard())
+        return ConversationHandler.END
+    exam = get_exam(int(exam_id))
+    if not exam or not exam.get("question_file_id"):
+        await update.message.reply_text("فایل آزمون دیگر در دسترس نیست.", reply_markup=main_keyboard())
+        return ConversationHandler.END
+    return await _begin_exam_print_flow(update.message, context, exam)
+
+
+async def channel_exam_print_entry(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Bridge a channel PDF button to the user's private bot conversation."""
+    query = update.callback_query
+    if query is None:
+        return
+    try:
+        exam_id = int((query.data or "").split(":", 1)[1])
+    except (IndexError, TypeError, ValueError):
+        await query.answer("درخواست معتبر نیست.", show_alert=True)
+        return
+    exam = get_exam(exam_id)
+    if not exam or not exam.get("question_file_id"):
+        await query.answer("این فایل در سامانه ثبت نشده است.", show_alert=True)
+        return
+
+    await query.answer()
+    context.user_data["pending_print_exam_id"] = exam_id
+    user = query.from_user
+    if get_user(user.id):
+        try:
+            await context.bot.send_message(
+                chat_id=user.id,
+                text="فایل آزمون انتخاب شد. برای ادامه سفارش چاپ، دکمه زیر را بزنید:",
+                reply_markup=ReplyKeyboardMarkup([[PRINT_PENDING_FILE_BUTTON]], resize_keyboard=True),
+            )
+            return
+        except Exception:
+            logger.info("ارسال پیام خصوصی برای کاربر %s ممکن نشد؛ لینک شروع نمایش داده می‌شود", user.id)
+
+    bot_info = await context.bot.get_me()
+    deep_link = f"https://t.me/{bot_info.username}?start=print_exam_{exam_id}"
+    link_markup = InlineKeyboardMarkup([[
+        InlineKeyboardButton("▶️ شروع ربات و ادامه سفارش چاپ", url=deep_link)
+    ]])
+    target_chat = query.message.chat_id if query.message else user.id
+    await context.bot.send_message(
+        chat_id=target_chat,
+        text="برای ادامه سفارش چاپ این فایل، ابتدا ربات را Start کنید:",
+        reply_markup=link_markup,
+    )
+
+
+async def attach_exam_print_button_to_channel_post(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Attach the print action to a registered question PDF posted in the exam channel."""
+    message = update.channel_post or update.effective_message
+    document = getattr(message, "document", None) if message else None
+    if document is None:
+        return
+    from database import get_exam_by_question_file
+    exam = get_exam_by_question_file(
+        file_id=document.file_id,
+        file_unique_id=document.file_unique_id,
+    )
+    if not exam:
+        logger.info("فایل کانال آزمون با کاتالوگ ثبت‌شده تطبیق نداشت")
+        return
+    try:
+        await message.edit_reply_markup(
+            reply_markup=InlineKeyboardMarkup([[
+                InlineKeyboardButton(
+                    "🖨 پرینت این فایل",
+                    callback_data=f"channel_print_exam:{exam['id']}",
+                )
+            ]])
+        )
+    except Exception as exc:
+        logger.warning("افزودن دکمه چاپ به پیام کانال ممکن نشد: %s: %s", type(exc).__name__, exc)
+
+
 async def start_exam_print_from_inline(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Use the existing exam price/quantity flow when the PDF inline button is pressed."""
     query = update.callback_query
@@ -1881,36 +2017,8 @@ async def start_exam_print_from_inline(update: Update, context: ContextTypes.DEF
         await query.answer("این فایل دیگر در دسترس نیست.", show_alert=True)
         return CHOOSING_EXAM_ACTION
 
-    context.user_data["exam_browse"] = {
-        "provider": exam.get("provider"),
-        "subject": exam.get("subject"),
-        "grade": exam.get("grade"),
-        "exam": exam,
-        "answer_include": False,
-    }
     await query.answer()
-    if not _exam_question_pages_ready(exam):
-        await query.message.reply_text(EXAM_PAGES_MISSING_MESSAGE)
-        return CHOOSING_EXAM_ACTION
-
-    if exam.get("answer_file_id"):
-        await query.message.reply_text(
-            "📄 تعداد صفحات دفترچه سؤال: "
-            f"{exam.get('question_pages')}\n\nآیا پاسخنامه هم چاپ شود؟",
-            reply_markup=exam_answer_keyboard(),
-        )
-        return CHOOSING_EXAM_ANSWER_INCLUDE
-
-    units = math.ceil(int(exam["question_pages"]) / 2)
-    per_copy = get_exam_print_price_per_page("پشت‌ورو") * units
-    await query.message.reply_text(
-        "🖨 سفارش چاپ فایل آزمون\n"
-        f"📄 تعداد صفحات: {exam['question_pages']}\n"
-        f"💰 هزینه هر نسخه (سیاه‌وسفید، پشت‌ورو): {format_price(per_copy)}\n\n"
-        "تعداد نسخه را انتخاب کنید:",
-        reply_markup=exam_quantity_keyboard(),
-    )
-    return CHOOSING_EXAM_QUANTITY
+    return await _begin_exam_print_flow(query.message, context, exam)
 
 
 async def choose_exam_action(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -4655,6 +4763,7 @@ async def admin_receive_question_file(update: Update, context: ContextTypes.DEFA
         return await _conversation_expired(update, context, ADMIN_EXAM_PROVIDER)
 
     data["question_file_id"] = document.file_id
+    data["question_file_unique_id"] = document.file_unique_id
     data["question_pages"] = pages
 
     await update.message.reply_text(
@@ -4684,6 +4793,7 @@ async def _save_admin_exam(update: Update, context: ContextTypes.DEFAULT_TYPE,
         question_file_id=data.get("question_file_id"),
         question_pages=data.get("question_pages"),
         answer_file_id=answer_file_id,
+        question_file_unique_id=data.get("question_file_unique_id"),
         answer_pages=answer_pages,
     )
 
