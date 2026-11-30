@@ -62,7 +62,7 @@ async def daily_backup(context):
 
     today = datetime.now().strftime("%Y-%m-%d")
     try:
-        from cryptography.fernet import Fernet, InvalidToken
+        from cryptography.fernet import Fernet
         cipher = Fernet(key.encode("ascii"))
         with open(DB_NAME, "rb") as source:
             encrypted = cipher.encrypt(source.read())
