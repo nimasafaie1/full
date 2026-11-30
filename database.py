@@ -305,6 +305,17 @@ def create_tables():
     WHERE order_id IS NOT NULL AND item_index IS NOT NULL
     """)
 
+    # Single replaceable PDF collection for Emami grade-12 chemistry finals.
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS emami_chemistry_collection (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        file_id TEXT NOT NULL,
+        pages INTEGER NOT NULL CHECK (pages > 0),
+        uploaded_by INTEGER,
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    )
+    """)
+
     conn.commit()
     conn.close()
 
@@ -1087,6 +1098,41 @@ def save_exam(provider, subject, grade, exam_date,
     conn.commit()
     conn.close()
     return exam_id
+
+
+def save_emami_chemistry_collection(file_id, pages, uploaded_by=None):
+    """Replace the single approved Emami grade-12 chemistry collection PDF."""
+    if not file_id or not isinstance(pages, int) or pages <= 0:
+        raise ValueError("A valid Telegram file_id and positive page count are required.")
+    conn = connect()
+    try:
+        conn.execute("""
+            INSERT INTO emami_chemistry_collection
+                (id, file_id, pages, uploaded_by, updated_at)
+            VALUES (1, ?, ?, ?, CURRENT_TIMESTAMP)
+            ON CONFLICT(id) DO UPDATE SET
+                file_id = excluded.file_id,
+                pages = excluded.pages,
+                uploaded_by = excluded.uploaded_by,
+                updated_at = CURRENT_TIMESTAMP
+        """, (file_id, pages, uploaded_by))
+        conn.commit()
+    finally:
+        conn.close()
+    return 1
+
+
+def get_emami_chemistry_collection():
+    conn = connect()
+    conn.row_factory = sqlite3.Row
+    try:
+        row = conn.execute(
+            "SELECT id, file_id, pages, uploaded_by, updated_at "
+            "FROM emami_chemistry_collection WHERE id = 1"
+        ).fetchone()
+        return dict(row) if row else None
+    finally:
+        conn.close()
 
 
 def get_exam_id_by_details(provider, subject, grade, exam_date):
