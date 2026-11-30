@@ -20,6 +20,7 @@ from reportlab.platypus import (
     Spacer,
     Table,
     TableStyle,
+    Image,
 )
 
 
@@ -103,6 +104,22 @@ def _styles():
     }
 
 
+
+def _logo_flowable():
+    """Load the optional Chap Alma logo from CHAPALMA_LOGO_PATH."""
+    configured = os.getenv("CHAPALMA_LOGO_PATH", "").strip()
+    if not configured:
+        return None
+    logo_path = Path(configured)
+    if not logo_path.is_absolute():
+        logo_path = Path(__file__).resolve().parent / logo_path
+    if not logo_path.is_file():
+        return None
+    logo = Image(str(logo_path), width=28 * mm, height=16 * mm, kind="proportional")
+    logo.hAlign = "CENTER"
+    return logo
+
+
 def _item_title(item: dict) -> str:
     return (
         item.get("title")
@@ -132,7 +149,8 @@ def create_order_documents(
     now_text = datetime.now().strftime("%Y-%m-%d %H:%M")
 
     packing_path = output / f"packing_slip_{order_id}.pdf"
-    packing = [
+    logo = _logo_flowable()
+    packing = ([logo, Spacer(1, 2 * mm)] if logo else []) + [
         _paragraph("چاپ آلما", styles["title"]),
         _paragraph("برگه داخل بسته", styles["heading"]),
         _paragraph(f"شماره سفارش: {order_id}", styles["body"]),
@@ -192,7 +210,8 @@ def create_order_documents(
 
     if delivery != "تحویل حضوری":
         label_path = output / f"shipping_label_{order_id}.pdf"
-        label = [
+        label_logo = _logo_flowable()
+        label = ([label_logo, Spacer(1, 2 * mm)] if label_logo else []) + [
             _paragraph("چاپ آلما", styles["title"]),
             _paragraph("برچسب گیرنده", styles["heading"]),
             Spacer(1, 3 * mm),
