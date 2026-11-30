@@ -365,7 +365,11 @@ async def checkout_draft_maintenance(context):
                     InlineKeyboardButton(
                         "ادامه سفارش قبلی",
                         callback_data=f"{CHECKOUT_RESUME_CALLBACK}:{data.get('payment_prompt_cycle') or 1}",
-                    )
+                    ),
+                    InlineKeyboardButton(
+                        "لغو سفارش",
+                        callback_data=f"checkout_cancel:{data.get('payment_prompt_cycle') or 1}",
+                    ),
                 ]]),
             )
             # اعلان فقط پس از ارسال موفق نهایی می‌شود؛ خطای موقت در اجرای بعدی job دوباره امتحان خواهد شد.
