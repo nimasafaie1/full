@@ -4211,12 +4211,15 @@ async def cmd_orders(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await update.message.reply_text(f"📭 هیچ سفارشی برای تاریخ {date_str} ثبت نشده.")
             return
 
-        with open(path, "rb") as f:
+        encrypted_path = path + ".enc"
+        from security_utils import encrypt_file
+        encrypt_file(path, encrypted_path)
+        with open(encrypted_path, "rb") as f:
             ok = await _safe_send_document(
                 context.bot,
                 chat_id=update.effective_chat.id,
-                filename=f"orders_{date_str}.xlsx",
-                caption=f"🗓️ سفارش‌های {date_str} — {count} سفارش",
+                filename=f"orders_{date_str}.xlsx.enc",
+                caption=f"🔐 گزارش رمزگذاری‌شده سفارش‌های {date_str} — {count} سفارش",
                 file_obj=f,
             )
         if not ok:
