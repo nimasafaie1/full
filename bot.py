@@ -359,7 +359,6 @@ order_conv = ConversationHandler(
         WAITING_ADDRESS: [MessageHandler(filters.TEXT & ~filters.COMMAND, receive_address)],
         WAITING_PHONE: [MessageHandler(filters.TEXT & ~filters.COMMAND, receive_phone)],
         WAITING_RECEIPT: [
-            CallbackQueryHandler(resume_checkout, pattern=r"^checkout_resume$"),
             MessageHandler(filters.ALL & ~filters.COMMAND, receive_receipt),
         ],
     },
@@ -374,6 +373,13 @@ order_conv = ConversationHandler(
     name="order_conv",
     persistent=HAS_PERSISTENCE,
 )
+# دکمهٔ ادامهٔ سبد باید مستقل از وضعیت ConversationHandler کار کند؛
+# چون پس از ری‌استارت/پاک‌سازی وضعیت مکالمه ممکن است دیگر WAITING_RECEIPT فعال نباشد.
+# این هندلر باید قبل از order_conv ثبت شود تا callback در هر دو حالت دریافت شود.
+app.add_handler(
+    CallbackQueryHandler(resume_checkout, pattern=r"^checkout_resume$")
+)
+
 app.add_handler(order_conv)
 
 # مسیر مستقل ارسال مجدد فیش؛ فقط با دکمه‌ای که پس از رد فیش برای همان مشتری
