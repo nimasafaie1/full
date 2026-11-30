@@ -612,6 +612,33 @@ async def resume_checkout(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await query.answer()
     user_data = context.user_data
 
+    # callbackهای جدید به چرخهٔ پرداخت متصل‌اند تا دکمهٔ پیام قدیمی نتواند
+    # سبد/پیش‌فاکتور جدید کاربر را ناخواسته ادامه دهد.
+    callback_data = getattr(query, "data", None)
+    if callback_data:
+        current_cycle = int(user_data.get("payment_prompt_cycle") or 0)
+        if callback_data == CHECKOUT_RESUME_CALLBACK:
+            # سازگاری با دکمه‌های ثابتِ نسخه‌های قبلی، فقط وقتی همان چرخه واقعاً منقضی شده.
+            callback_is_current = bool(
+                user_data.get("payment_prompt_expired")
+                and user_data.get("payment_prompt_notified")
+            )
+        else:
+            try:
+                requested_cycle = int(callback_data.split(":", 1)[1])
+            except (IndexError, TypeError, ValueError):
+                requested_cycle = -1
+            callback_is_current = requested_cycle == current_cycle and current_cycle > 0
+        if not callback_is_current:
+            await query.message.reply_text(
+                "این دکمه مربوط به پیش‌فاکتور قبلی است و دیگر معتبر نیست. برای ادامه، از آخرین پیام پرداخت استفاده کنید."
+            )
+            try:
+                await query.message.edit_reply_markup(reply_markup=None)
+            except Exception:
+                logger.debug("حذف دکمهٔ ادامهٔ منقضی ناموفق بود", exc_info=True)
+            return ConversationHandler.END
+
     # اگر دکمهٔ پیام انقضای قبلی دوباره فشرده شود، نباید یک پیش‌فاکتور
     # و مهلت پرداخت تازهٔ دیگری ساخته شود. این وضعیت بعد از اولین ادامه
     # با _send_payment_prompt ثبت می‌شود.
@@ -3010,7 +3037,10 @@ async def receive_receipt(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text(
             "⏰ مهلت ارسال فیش این سفارش تمام شده است. برای ادامه، دکمهٔ زیر را بزنید.",
             reply_markup=InlineKeyboardMarkup([[
-                InlineKeyboardButton("ادامه سفارش قبلی", callback_data=CHECKOUT_RESUME_CALLBACK)
+                InlineKeyboardButton(
+                    "ادامه سفارش قبلی",
+                    callback_data=f"{CHECKOUT_RESUME_CALLBACK}:{context.user_data.get('payment_prompt_cycle') or 1}",
+                )
             ]]),
         )
         return WAITING_RECEIPT
