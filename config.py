@@ -28,10 +28,10 @@ def _parse_id_set(env_name: str, default_value: str) -> set[int]:
         raise RuntimeError(f"{env_name} must contain comma-separated Telegram numeric IDs") from exc
 
 
-# IDs are configurable through the protected .env/environment, not scattered
-# through handler code. Defaults preserve the repository's current test admin.
-ADMIN_IDS = _parse_id_set("ADMIN_IDS", "65653596")
-OWNER_IDS = _parse_id_set("OWNER_IDS", "65653596")
+# Fail closed: never grant administrator access to a baked-in test account.
+# Configure real Telegram numeric IDs only in the protected .env/environment.
+ADMIN_IDS = _parse_id_set("ADMIN_IDS", "")
+OWNER_IDS = _parse_id_set("OWNER_IDS", "")
 
 def is_admin_user(user_id):
     return user_id in ADMIN_IDS or user_id in OWNER_IDS
