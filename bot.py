@@ -136,6 +136,8 @@ from handlers import (
     start_pending_exam_print,
     channel_exam_print_entry,
     attach_exam_print_button_to_channel_post,
+    channel_exam_print_entry,
+    attach_exam_print_button_to_channel_post,
     choose_exam_answer_include,
     choose_exam_quantity,
     receive_exam_quantity_custom,
