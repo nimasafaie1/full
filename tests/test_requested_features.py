@@ -97,11 +97,14 @@ class RequestedFeatureTests(unittest.TestCase):
 class DraftCancellationTests(unittest.IsolatedAsyncioTestCase):
     async def test_cancel_clears_only_matching_unpaid_draft(self):
         message = SimpleNamespace(
+            chat=SimpleNamespace(type="private"),
+            chat_id=123,
             edit_reply_markup=AsyncMock(),
             reply_text=AsyncMock(),
         )
         query = SimpleNamespace(
             data="checkout_cancel:7",
+            from_user=SimpleNamespace(id=123),
             message=message,
             answer=AsyncMock(),
         )
@@ -128,11 +131,14 @@ class DraftCancellationTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_old_cancel_button_cannot_clear_a_newer_checkout(self):
         message = SimpleNamespace(
+            chat=SimpleNamespace(type="private"),
+            chat_id=123,
             edit_reply_markup=AsyncMock(),
             reply_text=AsyncMock(),
         )
         query = SimpleNamespace(
             data="checkout_cancel:6",
+            from_user=SimpleNamespace(id=123),
             message=message,
             answer=AsyncMock(),
         )
