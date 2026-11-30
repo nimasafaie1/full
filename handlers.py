@@ -3167,6 +3167,39 @@ async def receive_receipt(update: Update, context: ContextTypes.DEFAULT_TYPE):
     except Exception as exc:
         logger.error("افزودن دکمه‌های بررسی به پیام پرداخت %s ناموفق بود: %s", payment_id, exc)
 
+    # برگه‌های چاپی فقط در گروه مدیریت ارسال می‌شوند؛ خطای تولید/ارسال آن‌ها
+    # نباید ثبت رسید یا سفارش را برگرداند.
+    try:
+        from order_documents import create_order_documents
+        customer_name = user_row[3] if user_row and len(user_row) > 3 else (user.full_name or "")
+        customer_phone = checkout.get("phone") or (
+            user_row[4] if user_row and len(user_row) > 4 else ""
+        )
+        with tempfile.TemporaryDirectory() as output_dir:
+            documents = create_order_documents(
+                order_id=order_id,
+                customer_name=customer_name,
+                phone=customer_phone,
+                items=cart,
+                delivery=checkout.get("delivery") or "",
+                address=checkout.get("address"),
+                output_dir=output_dir,
+            )
+            for document_kind, document_path in documents.items():
+                with open(document_path, "rb") as document_file:
+                    await _safe_send_document(
+                        context.bot,
+                        chat_id=GROUP_ID,
+                        filename=os.path.basename(document_path),
+                        caption=(
+                            f"🧾 {'برگه داخل بسته' if document_kind == 'packing_slip' else 'برچسب ارسال'} "
+                            f"— سفارش #{order_id}"
+                        ),
+                        file_obj=document_file,
+                    )
+    except Exception:
+        logger.exception("تولید یا ارسال برگه‌های چاپی سفارش %s ناموفق بود", order_id)
+
     context.user_data.pop("receipt_order_id", None)
     context.user_data.pop("receipt_processing_at", None)
     _record_checkout_cart_events(user.id, context.user_data, "receipt_submitted")
