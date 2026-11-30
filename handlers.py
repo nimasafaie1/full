@@ -1704,6 +1704,7 @@ async def choose_exam_date(update: Update, context: ContextTypes.DEFAULT_TYPE):
             chat_id=update.effective_chat.id,
             document=exam["question_file_id"],
             caption=f"📄 دفترچه سؤال — {exam['provider']} {exam['exam_date']}",
+            reply_markup=_exam_print_inline_keyboard(exam["id"]),
         )
         if not sent:
             await _safe_reply_text(update, FILE_SEND_FAILED_MESSAGE)
@@ -1849,6 +1850,67 @@ async def admin_receive_emami_chemistry_file(update: Update, context: ContextTyp
         "نسخه قبلی این مجموعه با فایل جدید جایگزین شد."
     )
     return ConversationHandler.END
+
+
+def _exam_print_inline_keyboard(exam_id: int):
+    return InlineKeyboardMarkup([[
+        InlineKeyboardButton("🖨 پرینت این فایل", callback_data=f"print_exam:{int(exam_id)}")
+    ]])
+
+
+async def start_exam_print_from_inline(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Use the existing exam price/quantity flow when the PDF inline button is pressed."""
+    query = update.callback_query
+    if query is None:
+        return ConversationHandler.END
+    if not query.message or query.message.chat.type != "private":
+        await query.answer(
+            "برای سفارش چاپ، ابتدا ربات را در گفتگوی خصوصی باز کنید.",
+            show_alert=True,
+        )
+        return ConversationHandler.END
+
+    try:
+        exam_id = int((query.data or "").split(":", 1)[1])
+    except (IndexError, TypeError, ValueError):
+        await query.answer("درخواست معتبر نیست.", show_alert=True)
+        return CHOOSING_EXAM_ACTION
+
+    exam = get_exam(exam_id)
+    if not exam or not exam.get("question_file_id"):
+        await query.answer("این فایل دیگر در دسترس نیست.", show_alert=True)
+        return CHOOSING_EXAM_ACTION
+
+    context.user_data["exam_browse"] = {
+        "provider": exam.get("provider"),
+        "subject": exam.get("subject"),
+        "grade": exam.get("grade"),
+        "exam": exam,
+        "answer_include": False,
+    }
+    await query.answer()
+    if not _exam_question_pages_ready(exam):
+        await query.message.reply_text(EXAM_PAGES_MISSING_MESSAGE)
+        return CHOOSING_EXAM_ACTION
+
+    if exam.get("answer_file_id"):
+        await query.message.reply_text(
+            "📄 تعداد صفحات دفترچه سؤال: "
+            f"{exam.get('question_pages')}\n\nآیا پاسخنامه هم چاپ شود؟",
+            reply_markup=exam_answer_keyboard(),
+        )
+        return CHOOSING_EXAM_ANSWER_INCLUDE
+
+    units = math.ceil(int(exam["question_pages"]) / 2)
+    per_copy = get_exam_print_price_per_page("پشت‌ورو") * units
+    await query.message.reply_text(
+        "🖨 سفارش چاپ فایل آزمون\n"
+        f"📄 تعداد صفحات: {exam['question_pages']}\n"
+        f"💰 هزینه هر نسخه (سیاه‌وسفید، پشت‌ورو): {format_price(per_copy)}\n\n"
+        "تعداد نسخه را انتخاب کنید:",
+        reply_markup=exam_quantity_keyboard(),
+    )
+    return CHOOSING_EXAM_QUANTITY
 
 
 async def choose_exam_action(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -2556,6 +2618,7 @@ async def choose_final_exam_archive(update: Update, context: ContextTypes.DEFAUL
         chat_id=update.effective_chat.id,
         document=exam["question_file_id"],
         caption=f"📚 آرشیو جامع امتحان نهایی — {subject}",
+        reply_markup=_exam_print_inline_keyboard(exam["id"]),
     )
     if not sent:
         await _safe_reply_text(update, FILE_SEND_FAILED_MESSAGE)
@@ -5023,6 +5086,7 @@ async def choose_konkur_action(update: Update, context: ContextTypes.DEFAULT_TYP
             chat_id=update.effective_chat.id,
             document=file_id,
             caption="📘 دفترچه آزمون",
+            reply_markup=_exam_print_inline_keyboard(exam["id"]),
         )
     elif action == "answer":
         file_id = exam.get("answer_file_id")
