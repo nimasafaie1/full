@@ -70,7 +70,11 @@ def _persian_date_sort_key(date_str: str):
 
 
 def connect():
-    return sqlite3.connect(DB_NAME)
+    conn = sqlite3.connect(DB_NAME, timeout=30)
+    # Apply connection-level integrity settings consistently for every caller.
+    conn.execute("PRAGMA foreign_keys = ON")
+    conn.execute("PRAGMA busy_timeout = 5000")
+    return conn
 
 
 def _add_column_if_missing(cursor, table, column, definition):
