@@ -1173,7 +1173,7 @@ def save_exam(provider, subject, grade, exam_date,
     return exam_id
 
 
-def next_checkout_cycle(telegram_id: int) -> int:
+def next_checkout_cycle(telegram_id: int, minimum_current: int = 0) -> int:
     """Allocate a monotonically increasing checkout cycle, durable across restarts."""
     if not telegram_id:
         raise ValueError("telegram_id is required")
@@ -1184,7 +1184,7 @@ def next_checkout_cycle(telegram_id: int) -> int:
             "SELECT last_cycle FROM checkout_cycle_state WHERE telegram_id = ?",
             (telegram_id,),
         ).fetchone()
-        next_cycle = (int(row[0]) if row else 0) + 1
+        next_cycle = max(int(row[0]) if row else 0, int(minimum_current or 0)) + 1
         conn.execute("""
             INSERT INTO checkout_cycle_state (telegram_id, last_cycle, updated_at)
             VALUES (?, ?, CURRENT_TIMESTAMP)
