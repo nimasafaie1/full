@@ -1142,6 +1142,37 @@ def mark_order_shipped(payment_id):
     finally:
         conn.close()
 
+def get_order_by_id(order_id):
+    conn = connect()
+    conn.row_factory = sqlite3.Row
+    row = conn.execute("SELECT * FROM orders WHERE id = ?", (order_id,)).fetchone()
+    conn.close()
+    return dict(row) if row else None
+
+
+# ================================================================
+# توابع آزمون‌ها
+# ================================================================
+
+def save_exam(provider, subject, grade, exam_date,
+              question_file_id=None, question_pages=None,
+              answer_file_id=None, answer_pages=None,
+              question_file_unique_id=None):
+    conn = connect()
+    cursor = conn.cursor()
+    cursor.execute("""
+        INSERT INTO exams
+        (provider, subject, grade, exam_date, question_file_id, question_pages,
+         answer_file_id, answer_pages, question_file_unique_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    """, (provider, subject, grade, exam_date, question_file_id, question_pages,
+          answer_file_id, answer_pages, question_file_unique_id))
+    exam_id = cursor.lastrowid
+    conn.commit()
+    conn.close()
+    return exam_id
+
+
 def next_checkout_cycle(telegram_id: int) -> int:
     """Allocate a monotonically increasing checkout cycle, durable across restarts."""
     if not telegram_id:
