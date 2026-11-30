@@ -377,7 +377,7 @@ order_conv = ConversationHandler(
 # چون پس از ری‌استارت/پاک‌سازی وضعیت مکالمه ممکن است دیگر WAITING_RECEIPT فعال نباشد.
 # این هندلر باید قبل از order_conv ثبت شود تا callback در هر دو حالت دریافت شود.
 app.add_handler(
-    CallbackQueryHandler(resume_checkout, pattern=r"^checkout_resume$")
+    CallbackQueryHandler(resume_checkout, pattern=r"^checkout_resume(?::\\d+)?$")
 )
 
 app.add_handler(order_conv)
