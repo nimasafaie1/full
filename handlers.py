@@ -110,6 +110,7 @@ from states import (
     ADMIN_BOOKLET_CHAPTER,
     ADMIN_BOOKLET_TITLE,
     ADMIN_BOOKLET_VERSIONS,
+    ADMIN_EMAMI_CHEMISTRY_FILE,
     CHOOSING_KONKUR_TYPE,
     CHOOSING_KONKUR_YEAR,
     CHOOSING_KONKUR_SESSION,
@@ -226,6 +227,7 @@ from keyboards import (
     exam_date_from_label,
     exam_after_file_keyboard,
     PRINT_THIS_FILE_BUTTON,
+    EMAMI_CHEMISTRY_COLLECTION_BUTTON,
     exam_answer_keyboard,
     WITH_ANSWER_BUTTON,
     ONLY_QUESTION_BUTTON,
@@ -1242,6 +1244,38 @@ async def choose_chapter(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return CHOOSING_GRADE
 
+    if text == EMAMI_CHEMISTRY_COLLECTION_BUTTON:
+        if teacher != "امامی" or grade != "دوازدهم":
+            await update.message.reply_text("این مجموعه برای این انتخاب در دسترس نیست.")
+            return CHOOSING_CHAPTER
+        from database import get_emami_chemistry_collection
+        collection = get_emami_chemistry_collection()
+        if not collection:
+            await update.message.reply_text(
+                "فایل مجموعه سوالات هنوز توسط ادمین ثبت نشده است. لطفاً بعداً دوباره بررسی کنید."
+                + _support_contact_suffix(),
+                reply_markup=chapter_keyboard(grade, teacher),
+            )
+            return CHOOSING_CHAPTER
+        sent = await _safe_send_document(
+            context.bot,
+            chat_id=update.effective_chat.id,
+            document=collection["file_id"],
+            caption=(
+                "📄 مجموعه سوالات نهایی شیمی فصل اول پایه دوازدهم"
+                f" — {collection['pages']} صفحه"
+            ),
+            reply_markup=InlineKeyboardMarkup([[
+                InlineKeyboardButton(
+                    "🖨 پرینت این فایل",
+                    callback_data=f"print_emami_chemistry:{collection['id']}",
+                )
+            ]]),
+        )
+        if not sent:
+            await update.message.reply_text(FILE_SEND_FAILED_MESSAGE)
+        return CHOOSING_CHAPTER
+
     chapter = chapter_from_label(text, grade, teacher)
 
     if chapter is None:
@@ -1705,6 +1739,110 @@ def _exam_back_target_before_date(browse: dict):
         return CHOOSING_EXAM_SUBJECT, "درس رو انتخاب کن:", exam_subject_keyboard(provider)
     
     return CHOOSING_EXAM_GRADE, "پایه رو انتخاب کن:", exam_grade_keyboard()
+
+
+async def start_emami_chemistry_print(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Start the existing exam print-order path from the collection's inline button."""
+    query = update.callback_query
+    if query is None:
+        return ConversationHandler.END
+    try:
+        collection_id = int((query.data or "").split(":", 1)[1])
+    except (IndexError, TypeError, ValueError):
+        await query.answer("درخواست معتبر نیست.", show_alert=True)
+        return CHOOSING_CHAPTER
+
+    from database import get_emami_chemistry_collection
+    collection = get_emami_chemistry_collection()
+    if not collection or collection_id != int(collection["id"]):
+        await query.answer("این فایل دیگر در دسترس نیست.", show_alert=True)
+        return CHOOSING_CHAPTER
+
+    exam = {
+        "id": collection["id"],
+        "provider": "مجموعه سوالات نهایی",
+        "subject": "شیمی",
+        "grade": "دوازدهم",
+        "exam_date": "فصل اول",
+        "question_file_id": collection["file_id"],
+        "question_pages": collection["pages"],
+        "answer_file_id": None,
+        "answer_pages": None,
+    }
+    context.user_data["exam_browse"] = {
+        "provider": exam["provider"],
+        "subject": exam["subject"],
+        "grade": exam["grade"],
+        "exam": exam,
+        "answer_include": False,
+    }
+    await query.answer()
+    units = math.ceil(int(collection["pages"]) / 2)
+    per_copy = get_exam_print_price_per_page("پشت‌ورو") * units
+    await query.message.reply_text(
+        "🖨 سفارش چاپ مجموعه سوالات شیمی\n"
+        f"📄 تعداد صفحات: {collection['pages']}\n"
+        f"💰 هزینه هر نسخه (سیاه‌وسفید، پشت‌ورو): {format_price(per_copy)}\n\n"
+        "تعداد نسخه را انتخاب کنید:",
+        reply_markup=exam_quantity_keyboard(),
+    )
+    return CHOOSING_EXAM_QUANTITY
+
+
+async def cmd_start_emami_chemistry_upload(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not await _require_admin(update):
+        return ConversationHandler.END
+    context.user_data["admin_emami_chemistry_upload"] = True
+    await update.message.reply_text(
+        "لطفاً فایل PDF مجموعه سوالات نهایی شیمی فصل اول پایه دوازدهم را ارسال کنید.\n"
+        "این فایل جایگزین نسخه قبلی این مجموعه خواهد شد. برای انصراف /cancel را بفرستید."
+    )
+    return ADMIN_EMAMI_CHEMISTRY_FILE
+
+
+async def admin_receive_emami_chemistry_file(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not await _require_admin(update):
+        return ConversationHandler.END
+    if getattr(update.message, "text", None) == "/cancel":
+        context.user_data.pop("admin_emami_chemistry_upload", None)
+        await update.message.reply_text("بارگذاری لغو شد.")
+        return ConversationHandler.END
+
+    document = getattr(update.message, "document", None)
+    if document is None or not (document.file_name or "").lower().endswith(".pdf"):
+        await update.message.reply_text("فقط فایل PDF معتبر ارسال کنید.")
+        return ADMIN_EMAMI_CHEMISTRY_FILE
+    if document.file_size and document.file_size > MAX_FILE_SIZE_BYTES:
+        await update.message.reply_text(
+            f"حجم فایل بیش از حد مجاز است؛ حداکثر {MAX_FILE_SIZE_MB} مگابایت."
+        )
+        return ADMIN_EMAMI_CHEMISTRY_FILE
+
+    file_name = document.file_name or "emami_chemistry_collection.pdf"
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        local_path = os.path.join(tmp_dir, file_name)
+        if not await _safe_download(context.bot, document.file_id, local_path):
+            await update.message.reply_text(FILE_DOWNLOAD_FAILED_MESSAGE)
+            return ADMIN_EMAMI_CHEMISTRY_FILE
+        try:
+            pages = count_pages(local_path, file_name)
+        except PageCountError as exc:
+            await update.message.reply_text(str(exc))
+            return ADMIN_EMAMI_CHEMISTRY_FILE
+
+    from database import save_emami_chemistry_collection
+    save_emami_chemistry_collection(
+        file_id=document.file_id,
+        pages=pages,
+        uploaded_by=update.effective_user.id if update.effective_user else None,
+    )
+    context.user_data.pop("admin_emami_chemistry_upload", None)
+    await update.message.reply_text(
+        "✅ فایل مجموعه سوالات نهایی شیمی فصل اول پایه دوازدهم ثبت شد.\n"
+        f"تعداد صفحات: {pages}\n"
+        "نسخه قبلی این مجموعه با فایل جدید جایگزین شد."
+    )
+    return ConversationHandler.END
 
 
 async def choose_exam_action(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -2904,7 +3042,7 @@ FILE_DOWNLOAD_FAILED_MESSAGE = (
 
 
 async def _safe_send_document(bot, chat_id, document=None, filename=None,
-                              caption=None, file_obj=None) -> bool:
+                              caption=None, file_obj=None, reply_markup=None) -> bool:
     """
     ارسال سند با تحمل خطا.
 
@@ -2917,6 +3055,7 @@ async def _safe_send_document(bot, chat_id, document=None, filename=None,
             document=file_obj if file_obj is not None else document,
             filename=filename,
             caption=caption,
+            reply_markup=reply_markup,
         )
         return True
     except Exception as exc:
