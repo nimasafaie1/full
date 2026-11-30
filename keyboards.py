@@ -59,6 +59,7 @@ FINISH_ORDER_BUTTON = "✅ پایان سفارش و ادامه به تحویل"
 HAVE_DISCOUNT_BUTTON = "🎟️ کد تخفیف دارم"
 NO_DISCOUNT_BUTTON = "➡️ ندارم، ادامه بده"
 PRINT_THIS_FILE_BUTTON = "🖨 پرینت این فایل"
+EMAMI_CHEMISTRY_COLLECTION_BUTTON = "📄 مجموعه سوالات نهایی شیمی فصل اول پایه دوازدهم"
 WITH_ANSWER_BUTTON = "✅ همراه پاسخنامه"
 ONLY_QUESTION_BUTTON = "📄 فقط دفترچه سؤال"
 CUSTOM_QUANTITY_BUTTON = "🔢 عدد دلخواه"
@@ -139,6 +140,12 @@ def chapter_keyboard(grade: str, teacher: str = None):
 
     keyboard = []
     for chapter in chapters_for_teacher_grade(teacher, grade):
+        if (
+            teacher == "امامی" and grade == "دوازدهم"
+            and chapter == "فصل ۴"
+        ):
+            # این مجموعه یک مسیر مستقل است و زیرمجموعه فصل اول نیست.
+            keyboard.append([EMAMI_CHEMISTRY_COLLECTION_BUTTON])
         note = ""
         if teacher == "امامی" and grade == "دهم" and chapter == "فصل ۳":
             note = " (مخصوص سال دوازدهم)"
