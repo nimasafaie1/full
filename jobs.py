@@ -310,8 +310,8 @@ async def checkout_draft_maintenance(context):
             for key in (
                 "order", "cart", "checkout", "receipt_processing_at", "payment_prompt_started_at",
                 "payment_prompt_expires_at", "payment_prompt_expired",
-                "payment_prompt_notified", "payment_prompt_cycle",
-                "draft_created_at", "draft_last_activity_at",
+                "payment_prompt_notified", "payment_prompt_expiry_tracked",
+                "payment_prompt_cycle", "draft_created_at", "draft_last_activity_at",
             ):
                 data.pop(key, None)
             logger.info("سبد پرداخت‌نشده کاربر %s پس از ۷ روز عدم بازگشت پاک شد", user_id)
@@ -329,30 +329,32 @@ async def checkout_draft_maintenance(context):
             continue
 
         data["payment_prompt_expired"] = True
-        data["payment_prompt_notified"] = True
-        try:
-            from database import record_analytics_event
-            base_session = data.get("analytics_session_id") or str(user_id)
-            cycle = data.get("payment_prompt_cycle", 1)
-            session_id = base_session
-            for index, item in enumerate(cart):
-                if not isinstance(item, dict):
-                    continue
-                item_type = item.get("type")
-                section = ("exam" if item_type == "exam" else
-                           "booklet" if item_type in ("jozve", "nazari") else
-                           "custom" if item_type == "custom" else "other")
-                record_analytics_event(
-                    telegram_id=user_id, session_id=session_id,
-                    event_type="payment_prompt_expired", section=section,
-                    teacher=item.get("teacher"), provider=item.get("provider"),
-                    grade=item.get("grade"), subject=item.get("subject"),
-                    item_key=item.get("exam_date") or item.get("chapter") or item.get("file_name"),
-                    item_id=item.get("exam_id"), item_index=index,
-                    amount=item.get("price") or 0,
-                )
-        except Exception:
-            logger.exception("ثبت رویداد انقضای پرداخت کاربر %s ناموفق بود", user_id)
+        if not data.get("payment_prompt_expiry_tracked"):
+            try:
+                from database import record_analytics_event
+                base_session = data.get("analytics_session_id") or str(user_id)
+                session_id = base_session
+                for index, item in enumerate(cart):
+                    if not isinstance(item, dict):
+                        continue
+                    item_type = item.get("type")
+                    section = ("exam" if item_type == "exam" else
+                               "booklet" if item_type in ("jozve", "nazari") else
+                               "custom" if item_type == "custom" else "other")
+                    record_analytics_event(
+                        telegram_id=user_id, session_id=session_id,
+                        event_type="payment_prompt_expired", section=section,
+                        teacher=item.get("teacher"), provider=item.get("provider"),
+                        grade=item.get("grade"), subject=item.get("subject"),
+                        item_key=item.get("exam_date") or item.get("chapter") or item.get("file_name"),
+                        item_id=item.get("exam_id"), item_index=index,
+                        amount=item.get("price") or 0,
+                    )
+            except Exception:
+                logger.exception("ثبت رویداد انقضای پرداخت کاربر %s ناموفق بود", user_id)
+            finally:
+                # خطای ارسال اعلان نباید باعث ثبت چندبارهٔ رویداد انقضا شود.
+                data["payment_prompt_expiry_tracked"] = True
 
         try:
             from telegram import InlineKeyboardButton, InlineKeyboardMarkup
@@ -363,5 +365,7 @@ async def checkout_draft_maintenance(context):
                     InlineKeyboardButton("ادامه سفارش قبلی", callback_data=CHECKOUT_RESUME_CALLBACK)
                 ]]),
             )
+            # اعلان فقط پس از ارسال موفق نهایی می‌شود؛ خطای موقت در اجرای بعدی job دوباره امتحان خواهد شد.
+            data["payment_prompt_notified"] = True
         except Exception as exc:
-            logger.warning("ارسال پیام انقضای پرداخت به کاربر %s ناموفق بود: %s", user_id, exc)
+            logger.warning("ارسال پیام انقضای پرداخت به کاربر %s ناموفق بود؛ تلاش بعدی انجام می‌شود: %s", user_id, exc)
