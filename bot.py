@@ -324,7 +324,7 @@ order_conv = ConversationHandler(
     states={
         CHOOSING_GRADE: [MessageHandler(filters.TEXT & ~filters.COMMAND, choose_grade)],
         CHOOSING_CHAPTER: [
-            CallbackQueryHandler(start_emami_chemistry_print, pattern=r"^print_emami_chemistry:\\d+$"),
+            CallbackQueryHandler(start_emami_chemistry_print, pattern=r"^print_emami_chemistry:\d+$"),
             MessageHandler(filters.TEXT & ~filters.COMMAND, choose_chapter),
         ],
         CHOOSING_COLOR: [MessageHandler(filters.TEXT & ~filters.COMMAND, choose_color)],
