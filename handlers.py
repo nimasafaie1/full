@@ -263,8 +263,8 @@ def _support_contact_suffix() -> str:
     """Expose only configured support IDs in customer-facing help/error messages."""
     ids = sorted(set(ADMIN_IDS) | set(OWNER_IDS))
     if not ids:
-        return "\\n\\nلطفاً از طریق راه ارتباطی رسمی چاپ آلما پیگیری کنید."
-    return "\\n\\nشناسه تلگرام ادمین برای پیگیری: " + "، ".join(str(value) for value in ids)
+        return "\n\nلطفاً از طریق راه ارتباطی رسمی چاپ آلما پیگیری کنید."
+    return  "\n\nشناسه تلگرام ادمین برای پیگیری: " + "، ".join(str(value) for value in ids)
 
 
 # ---------------------------------------------------------------------------
