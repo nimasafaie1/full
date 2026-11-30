@@ -220,6 +220,7 @@ def create_tables():
     _add_column_if_missing(cursor, "exams", "exam_type", "TEXT")
     _add_column_if_missing(cursor, "exams", "year", "TEXT")
     _add_column_if_missing(cursor, "exams", "session", "TEXT")
+    _add_column_if_missing(cursor, "exams", "question_file_unique_id", "TEXT")
 
 
     # میگریشن‌های ایمن برای آرشیو جامع امتحان نهایی
@@ -1084,16 +1085,17 @@ def get_order_by_id(order_id):
 
 def save_exam(provider, subject, grade, exam_date,
               question_file_id=None, question_pages=None,
-              answer_file_id=None, answer_pages=None):
+              answer_file_id=None, answer_pages=None,
+              question_file_unique_id=None):
     conn = connect()
     cursor = conn.cursor()
     cursor.execute("""
         INSERT INTO exams
         (provider, subject, grade, exam_date, question_file_id, question_pages,
-         answer_file_id, answer_pages)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         answer_file_id, answer_pages, question_file_unique_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
     """, (provider, subject, grade, exam_date, question_file_id, question_pages,
-          answer_file_id, answer_pages))
+          answer_file_id, answer_pages, question_file_unique_id))
     exam_id = cursor.lastrowid
     conn.commit()
     conn.close()
@@ -1130,6 +1132,27 @@ def get_emami_chemistry_collection():
             "SELECT id, file_id, pages, uploaded_by, updated_at "
             "FROM emami_chemistry_collection WHERE id = 1"
         ).fetchone()
+        return dict(row) if row else None
+    finally:
+        conn.close()
+
+
+def get_exam_by_question_file(file_id=None, file_unique_id=None):
+    """Find the newest registered exam associated with a Telegram document."""
+    conn = connect()
+    conn.row_factory = sqlite3.Row
+    try:
+        row = None
+        if file_unique_id:
+            row = conn.execute(
+                "SELECT * FROM exams WHERE question_file_unique_id = ? ORDER BY id DESC LIMIT 1",
+                (file_unique_id,),
+            ).fetchone()
+        if row is None and file_id:
+            row = conn.execute(
+                "SELECT * FROM exams WHERE question_file_id = ? ORDER BY id DESC LIMIT 1",
+                (file_id,),
+            ).fetchone()
         return dict(row) if row else None
     finally:
         conn.close()
