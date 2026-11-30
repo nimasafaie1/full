@@ -36,10 +36,10 @@ for _stream in (_sys.stdout, _sys.stderr):
     except (AttributeError, ValueError, OSError):
         pass
 
-from config import BOT_TOKEN, GROUP_ID, DROP_PENDING_UPDATES, PERSISTENCE_FILE
+from config import BOT_TOKEN, GROUP_ID, EXAM_CHANNEL_ID, DROP_PENDING_UPDATES, PERSISTENCE_FILE
 from database import create_tables
 from prices import TEACHERS
-from keyboards import teacher_label, CUSTOM_FILE_BUTTON, EXAMS_BUTTON, RESTART_BUTTON
+from keyboards import teacher_label, CUSTOM_FILE_BUTTON, EXAMS_BUTTON, RESTART_BUTTON, PRINT_PENDING_FILE_BUTTON
 from states import (
     NAME,
     CHOOSING_GRADE,
@@ -133,6 +133,9 @@ from handlers import (
     choose_exam_date,
     choose_exam_action,
     start_exam_print_from_inline,
+    start_pending_exam_print,
+    channel_exam_print_entry,
+    attach_exam_print_button_to_channel_post,
     choose_exam_answer_include,
     choose_exam_quantity,
     receive_exam_quantity_custom,
@@ -318,6 +321,10 @@ order_conv = ConversationHandler(
             filters.ChatType.PRIVATE & filters.Regex(f"^{re.escape(RESTART_BUTTON)}$"),
             restart_order,
         ),
+        MessageHandler(
+            filters.ChatType.PRIVATE & filters.Regex(f"^{re.escape(PRINT_PENDING_FILE_BUTTON)}$"),
+            start_pending_exam_print,
+        ),
         MessageHandler(filters.ChatType.PRIVATE & filters.Regex(teacher_regex), start_order_flow),
         MessageHandler(filters.ChatType.PRIVATE & filters.Regex(f"^{re.escape(CUSTOM_FILE_BUTTON)}$"), start_order_flow),
         MessageHandler(filters.ChatType.PRIVATE & filters.Regex(f"^{re.escape(EXAMS_BUTTON)}$"), start_order_flow),
@@ -400,6 +407,18 @@ app.add_handler(
 app.add_handler(
     CallbackQueryHandler(cancel_incomplete_checkout, pattern=r"^checkout_cancel:\d+$")
 )
+
+# دکمه کانال آزمون باید پیش از ConversationHandler خصوصی دریافت شود.
+app.add_handler(
+    CallbackQueryHandler(channel_exam_print_entry, pattern=r"^channel_print_exam:\d+$")
+)
+if EXAM_CHANNEL_ID:
+    app.add_handler(
+        MessageHandler(
+            filters.Chat(chat_id=EXAM_CHANNEL_ID) & filters.Document.ALL,
+            attach_exam_print_button_to_channel_post,
+        )
+    )
 
 app.add_handler(order_conv)
 
