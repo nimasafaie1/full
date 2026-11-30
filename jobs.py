@@ -48,23 +48,41 @@ ORPHAN_CLEANUP_DRY_RUN = True
 
 
 async def daily_backup(context):
-    """هر روز یک نسخه از فایل دیتابیس رو به گروه می‌فرسته."""
+    """Encrypt the database before sending it to the management group."""
     if not os.path.exists(DB_NAME):
         return
 
-    today = datetime.now().strftime("%Y-%m-%d")
+    key = os.getenv("BACKUP_ENCRYPTION_KEY", "").strip()
+    if not key:
+        logger.error(
+            "ارسال بک‌آپ متوقف شد: BACKUP_ENCRYPTION_KEY تنظیم نشده است؛ "
+            "از ارسال دیتابیس خام حاوی اطلاعات مشتریان خودداری شد."
+        )
+        return
 
+    today = datetime.now().strftime("%Y-%m-%d")
     try:
-        with open(DB_NAME, "rb") as f:
-            await context.bot.send_document(
-                chat_id=GROUP_ID,
-                document=f,
-                filename=f"backup_{today}.db",
-                caption=f"🗄️ بک‌آپ خودکار دیتابیس — {today}"
-            )
+        from cryptography.fernet import Fernet, InvalidToken
+        cipher = Fernet(key.encode("ascii"))
+        with open(DB_NAME, "rb") as source:
+            encrypted = cipher.encrypt(source.read())
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            encrypted_path = os.path.join(tmp_dir, f"backup_{today}.db.enc")
+            with open(encrypted_path, "wb") as target:
+                target.write(encrypted)
+            with open(encrypted_path, "rb") as encrypted_file:
+                await context.bot.send_document(
+                    chat_id=GROUP_ID,
+                    document=encrypted_file,
+                    filename=f"backup_{today}.db.enc",
+                    caption=f"🔐 بک‌آپ رمزگذاری‌شده دیتابیس — {today}",
+                )
+    except (ValueError, UnicodeEncodeError):
+        logger.error("کلید BACKUP_ENCRYPTION_KEY معتبر نیست؛ بک‌آپ ارسال نشد.")
     except Exception as exc:
         logger.error(
-            "ارسال بک‌آپ روزانه ناموفق بود: %s: %s", type(exc).__name__, exc
+            "ارسال بک‌آپ رمزگذاری‌شده ناموفق بود: %s: %s", type(exc).__name__, exc
         )
 
 
