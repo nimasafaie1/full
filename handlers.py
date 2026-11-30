@@ -4878,6 +4878,8 @@ async def admin_receive_answer_file(update: Update, context: ContextTypes.DEFAUL
 # ---------------------------------------------------------------------------
 
 async def cmd_exam_list(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not await _require_admin(update):
+        return
     from export_excel import build_exams_excel
 
     with tempfile.TemporaryDirectory() as tmp_dir:
