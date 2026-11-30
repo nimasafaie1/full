@@ -1800,6 +1800,12 @@ async def cmd_start_emami_chemistry_upload(update: Update, context: ContextTypes
     return ADMIN_EMAMI_CHEMISTRY_FILE
 
 
+async def admin_cancel_emami_chemistry_upload(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    context.user_data.pop("admin_emami_chemistry_upload", None)
+    await update.message.reply_text("بارگذاری مجموعه لغو شد.")
+    return ConversationHandler.END
+
+
 async def admin_receive_emami_chemistry_file(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not await _require_admin(update):
         return ConversationHandler.END
