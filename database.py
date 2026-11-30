@@ -317,6 +317,16 @@ def create_tables():
     )
     """)
 
+    # Durable one-time reminder claim keyed by user and monotonically increasing checkout cycle.
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS checkout_reminder_notifications (
+        telegram_id INTEGER NOT NULL,
+        cycle INTEGER NOT NULL,
+        claimed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY (telegram_id, cycle)
+    )
+    """)
+
     conn.commit()
     conn.close()
 
@@ -1100,6 +1110,22 @@ def save_exam(provider, subject, grade, exam_date,
     conn.commit()
     conn.close()
     return exam_id
+
+
+def claim_checkout_reminder(telegram_id: int, cycle: int) -> bool:
+    """Atomically claim the single reminder for a user's checkout cycle."""
+    if not telegram_id or not isinstance(cycle, int) or cycle <= 0:
+        return False
+    conn = connect()
+    try:
+        cursor = conn.execute(
+            "INSERT OR IGNORE INTO checkout_reminder_notifications (telegram_id, cycle) VALUES (?, ?)",
+            (telegram_id, cycle),
+        )
+        conn.commit()
+        return cursor.rowcount == 1
+    finally:
+        conn.close()
 
 
 def save_emami_chemistry_collection(file_id, pages, uploaded_by=None):
