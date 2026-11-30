@@ -69,7 +69,7 @@ Install dependencies and run:
 ```bash
 python -m pip install -r requirements.txt
 python -m compileall -q .
-python -m unittest discover -s tests -v
+python -m unittest discover -v
 ```
 
 The feature-check workflow runs the same compile and regression checks on GitHub Actions.
