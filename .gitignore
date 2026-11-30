@@ -1,0 +1,33 @@
+# Secrets and runtime configuration
+.env
+.env.*
+!.env.example
+
+# Databases and persistence
+*.db
+*.sqlite
+*.sqlite3
+*.db-journal
+*.pkl
+
+# Logs, exports and generated documents
+*.log
+export.xlsx
+exams_export.xlsx
+report_*.xlsx
+backup_*.db
+packing_slip_*.pdf
+shipping_label_*.pdf
+
+# Python environments and cache
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Editor / OS files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
