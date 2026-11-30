@@ -59,7 +59,7 @@ async def error_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     try:
-        await message.reply_text(UNEXPECTED_ERROR_MESSAGE)
+        await message.reply_text(UNEXPECTED_ERROR_MESSAGE + _support_contact_suffix())
     except Exception as exc:
         logger.error(
             "ارسال پیام خطا به کاربر ناموفق بود: %s: %s", type(exc).__name__, exc
@@ -254,6 +254,14 @@ from keyboards import (
     _nav_rows,
 )
 from config import GROUP_ID, ADMIN_IDS, OWNER_IDS, is_admin_user, is_owner_user
+
+
+def _support_contact_suffix() -> str:
+    """Expose only configured support IDs in customer-facing help/error messages."""
+    ids = sorted(set(ADMIN_IDS) | set(OWNER_IDS))
+    if not ids:
+        return "\\n\\nلطفاً از طریق راه ارتباطی رسمی چاپ آلما پیگیری کنید."
+    return "\\n\\nشناسه تلگرام ادمین برای پیگیری: " + "، ".join(str(value) for value in ids)
 
 
 # ---------------------------------------------------------------------------
@@ -573,7 +581,7 @@ async def _send_payment_prompt(message, context, resumed=False, user_id=None):
             "✅ اطلاعات سفارش شما ثبت شد.\n\n"
             f"💳 مبلغ نهایی {format_price(checkout.get('price'))} — "
             "شماره کارت در حال حاضر تنظیم نشده است؛ لطفاً برای دریافت شماره کارت "
-            "با پشتیبانی تماس بگیرید."
+            "با پشتیبانی تماس بگیرید." + _support_contact_suffix()
             + pickup_info
         )
     else:
@@ -1200,7 +1208,7 @@ async def choose_nazari_booklet(update: Update, context: ContextTypes.DEFAULT_TY
         teacher="نظری", grade=grade, item_key=booklet_name,
     )
     if price is None:
-        await update.message.reply_text("قیمت برای این جزوه تنظیم نشده است. لطفاً با ادمین تماس بگیرید.")
+        await update.message.reply_text("قیمت برای این جزوه تنظیم نشده است. لطفاً با ادمین تماس بگیرید." + _support_contact_suffix())
         return CHOOSING_NAZARI_BOOKLET
 
     order["type"] = "nazari"
@@ -3150,7 +3158,7 @@ async def receive_receipt(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await _safe_reply_text(
             update,
             "⚠️ رسید شما به ادمین رسید، اما ثبت آن در سامانه با مشکل مواجه شد.\n"
-            "لطفاً به ادمین اطلاع دهید تا پیگیری شود.",
+            "لطفاً به ادمین اطلاع دهید تا پیگیری شود." + _support_contact_suffix(),
             restart_keyboard(),
         )
         return WAITING_RECEIPT
@@ -3307,6 +3315,7 @@ def _payment_rejection_customer_message(reason_key: str, order_id: int) -> str:
         f"{explanation}\n\n"
         "برای ارسال رسید اصلاح‌شده، از دکمهٔ «ارسال مجدد فیش» استفاده کنید. "
         "اگر در این مورد سؤالی دارید، پشتیبانی چاپ آلما در خدمت شماست."
+        + _support_contact_suffix()
     )
 
 
@@ -3749,7 +3758,7 @@ async def receive_resubmitted_receipt(update: Update, context: ContextTypes.DEFA
             or user.id != rejected_payment["user_chat_id"]
             or not rejected_payment.get("rejected")
             or latest_payment["id"] != rejected_payment_id):
-        await message.reply_text("اطلاعات این درخواست در دسترس نیست. لطفاً با پشتیبانی تماس بگیرید.", reply_markup=main_keyboard())
+        await message.reply_text("اطلاعات این درخواست در دسترس نیست. لطفاً با پشتیبانی تماس بگیرید." + _support_contact_suffix(), reply_markup=main_keyboard())
         context.user_data.pop("resubmit_order_id", None)
         context.user_data.pop("resubmit_payment_id", None)
         return ConversationHandler.END
@@ -3789,7 +3798,7 @@ async def receive_resubmitted_receipt(update: Update, context: ContextTypes.DEFA
         new_payment_id = save_payment(order_id, user.id, sent.message_id)
     except Exception as exc:
         logger.error("ثبت فیش جایگزین سفارش %s ناموفق بود: %s: %s", order_id, type(exc).__name__, exc)
-        await message.reply_text("فیش به گروه رسید، اما ثبت آن با مشکل مواجه شد. لطفاً به ادمین اطلاع دهید.")
+        await message.reply_text("فیش به گروه رسید، اما ثبت آن با مشکل مواجه شد. لطفاً به ادمین اطلاع دهید." + _support_contact_suffix())
         return WAITING_RESUBMITTED_RECEIPT
     try:
         await sent.edit_reply_markup(reply_markup=_payment_action_keyboard(new_payment_id))
