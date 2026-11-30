@@ -568,11 +568,15 @@ async def _send_payment_prompt(message, context, resumed=False, user_id=None):
     if user_id is None:
         user = getattr(message, "from_user", None)
         user_id = getattr(user, "id", None)
+    current_generation = max(
+        int(user_data.get("checkout_generation", 0) or 0),
+        int(user_data.get("payment_prompt_cycle", 0) or 0),
+    )
     if user_id is not None:
         from database import next_checkout_cycle
-        cycle = next_checkout_cycle(int(user_id))
+        cycle = next_checkout_cycle(int(user_id), minimum_current=current_generation)
     else:
-        cycle = int(user_data.get("checkout_generation", 0)) + 1
+        cycle = current_generation + 1
     user_data["checkout_generation"] = cycle
     user_data["payment_prompt_cycle"] = cycle
     checkout = user_data.get("checkout") or {}
