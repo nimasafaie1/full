@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - "feature/chapalma-requested-changes-*"
+      - "fix/chapalma-requested-items-*"
   pull_request:
 
 jobs:
