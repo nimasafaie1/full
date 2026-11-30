@@ -14,6 +14,7 @@
 import logging
 import os
 import tempfile
+import sqlite3
 from datetime import datetime
 
 from config import GROUP_ID
@@ -23,6 +24,8 @@ from database import (
     mark_payment_reminded,
     get_orphan_orders_older_than,
     delete_order_if_orphan,
+    claim_checkout_reminder,
+    release_checkout_reminder,
 )
 
 logger = logging.getLogger(__name__)
@@ -47,23 +50,50 @@ ORPHAN_CLEANUP_DRY_RUN = True
 
 
 async def daily_backup(context):
-    """هر روز یک نسخه از فایل دیتابیس رو به گروه می‌فرسته."""
+    """Encrypt the database before sending it to the management group."""
     if not os.path.exists(DB_NAME):
         return
 
-    today = datetime.now().strftime("%Y-%m-%d")
+    key = os.getenv("BACKUP_ENCRYPTION_KEY", "").strip()
+    if not key:
+        logger.error(
+            "ارسال بک‌آپ متوقف شد: BACKUP_ENCRYPTION_KEY تنظیم نشده است؛ "
+            "از ارسال دیتابیس خام حاوی اطلاعات مشتریان خودداری شد."
+        )
+        return
 
+    today = datetime.now().strftime("%Y-%m-%d")
     try:
-        with open(DB_NAME, "rb") as f:
-            await context.bot.send_document(
-                chat_id=GROUP_ID,
-                document=f,
-                filename=f"backup_{today}.db",
-                caption=f"🗄️ بک‌آپ خودکار دیتابیس — {today}"
-            )
+        from cryptography.fernet import Fernet
+        cipher = Fernet(key.encode("ascii"))
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            # SQLite backup API produces a consistent snapshot while writes continue.
+            snapshot_path = os.path.join(tmp_dir, f"snapshot_{today}.db")
+            source_conn = sqlite3.connect(DB_NAME)
+            snapshot_conn = sqlite3.connect(snapshot_path)
+            try:
+                source_conn.backup(snapshot_conn)
+            finally:
+                snapshot_conn.close()
+                source_conn.close()
+
+            with open(snapshot_path, "rb") as snapshot_file:
+                encrypted = cipher.encrypt(snapshot_file.read())
+            encrypted_path = os.path.join(tmp_dir, f"backup_{today}.db.enc")
+            with open(encrypted_path, "wb") as target:
+                target.write(encrypted)
+            with open(encrypted_path, "rb") as encrypted_file:
+                await context.bot.send_document(
+                    chat_id=GROUP_ID,
+                    document=encrypted_file,
+                    filename=f"backup_{today}.db.enc",
+                    caption=f"🔐 بک‌آپ رمزگذاری‌شده دیتابیس — {today}",
+                )
+    except (ValueError, UnicodeEncodeError):
+        logger.error("کلید BACKUP_ENCRYPTION_KEY معتبر نیست؛ بک‌آپ ارسال نشد.")
     except Exception as exc:
         logger.error(
-            "ارسال بک‌آپ روزانه ناموفق بود: %s: %s", type(exc).__name__, exc
+            "ارسال بک‌آپ رمزگذاری‌شده ناموفق بود: %s: %s", type(exc).__name__, exc
         )
 
 
@@ -76,6 +106,7 @@ async def daily_report(context):
     try:
         with tempfile.TemporaryDirectory() as tmp_dir:
             path = os.path.join(tmp_dir, f"report_{today}.xlsx")
+            encrypted_path = path + ".enc"
             count = build_orders_excel(path, date_str=today)
 
             if count == 0:
@@ -85,12 +116,15 @@ async def daily_report(context):
                 )
                 return
 
-            with open(path, "rb") as f:
+            # گزارش روزانه شامل نام، تلفن و نشانی مشتریان است؛ خام ارسال نشود.
+            from security_utils import encrypt_file
+            encrypt_file(path, encrypted_path)
+            with open(encrypted_path, "rb") as f:
                 await context.bot.send_document(
                     chat_id=GROUP_ID,
                     document=f,
-                    filename=f"report_{today}.xlsx",
-                    caption=f"📊 گزارش پایان روز — {today} ({count} سفارش)"
+                    filename=f"report_{today}.xlsx.enc",
+                    caption=f"🔐 گزارش رمزگذاری‌شده پایان روز — {today} ({count} سفارش)"
                 )
     except Exception as exc:
         logger.error(
@@ -356,6 +390,20 @@ async def checkout_draft_maintenance(context):
                 # خطای ارسال اعلان نباید باعث ثبت چندبارهٔ رویداد انقضا شود.
                 data["payment_prompt_expiry_tracked"] = True
 
+        cycle = int(data.get("payment_prompt_cycle") or 0)
+        try:
+            claimed = claim_checkout_reminder(int(user_id), cycle)
+        except Exception:
+            logger.exception("ثبت ادعای یادآوری پرداخت برای کاربر %s ناموفق بود", user_id)
+            continue
+        if not claimed:
+            # رکورد پایدار نشان می‌دهد این چرخه قبلاً برای ارسال یادآوری claim شده است.
+            data["payment_prompt_notified"] = True
+            continue
+
+        # قبل از تماس با Telegram علامت را در حافظه پایدار ربات هم فعال می‌کنیم.
+        # جدول SQLite مانع ارسال تکراری پس از restart یا اجرای مجدد JobQueue می‌شود.
+        data["payment_prompt_notified"] = True
         try:
             from telegram import InlineKeyboardButton, InlineKeyboardMarkup
             await context.bot.send_message(
@@ -364,11 +412,20 @@ async def checkout_draft_maintenance(context):
                 reply_markup=InlineKeyboardMarkup([[
                     InlineKeyboardButton(
                         "ادامه سفارش قبلی",
-                        callback_data=f"{CHECKOUT_RESUME_CALLBACK}:{data.get('payment_prompt_cycle') or 1}",
-                    )
+                        callback_data=f"{CHECKOUT_RESUME_CALLBACK}:{cycle}",
+                    ),
+                    InlineKeyboardButton(
+                        "لغو سفارش",
+                        callback_data=f"checkout_cancel:{cycle}",
+                    ),
                 ]]),
             )
-            # اعلان فقط پس از ارسال موفق نهایی می‌شود؛ خطای موقت در اجرای بعدی job دوباره امتحان خواهد شد.
-            data["payment_prompt_notified"] = True
         except Exception as exc:
-            logger.warning("ارسال پیام انقضای پرداخت به کاربر %s ناموفق بود؛ تلاش بعدی انجام می‌شود: %s", user_id, exc)
+            # اگر Telegram خطا برگرداند، claim آزاد می‌شود تا اجرای بعدی job
+            # بتواند دوباره تلاش کند. پس از ارسال موفق، claim در SQLite باقی می‌ماند.
+            data["payment_prompt_notified"] = False
+            try:
+                release_checkout_reminder(int(user_id), cycle)
+            except Exception:
+                logger.exception("آزادسازی claim یادآوری پرداخت برای کاربر %s ناموفق بود", user_id)
+            logger.warning("ارسال یادآوری پرداخت به کاربر %s ناموفق بود؛ تلاش بعدی انجام می‌شود: %s", user_id, exc)

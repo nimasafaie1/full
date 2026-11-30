@@ -19,35 +19,44 @@ class CheckoutDraftTests(unittest.TestCase):
         order_registration = None
         order_call = None
 
-        for index, node in enumerate(tree.body):
-            if not isinstance(node, ast.Expr) or not isinstance(node.value, ast.Call):
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
                 continue
-            call = node.value
-            func = call.func
+            func = node.func
             if not (isinstance(func, ast.Attribute) and func.attr == "add_handler"):
                 continue
-            if not call.args or not isinstance(call.args[0], ast.Call):
+            if not node.args:
                 continue
-            handler_call = call.args[0]
+            if isinstance(node.args[0], ast.Name) and node.args[0].id == "order_conv":
+                order_registration = node.lineno
+                order_call = node
+                continue
+            if not isinstance(node.args[0], ast.Call):
+                continue
+            handler_call = node.args[0]
             handler_name = getattr(handler_call.func, "id", None)
             if handler_name == "CallbackQueryHandler" and handler_call.args:
                 callback = handler_call.args[0]
                 if isinstance(callback, ast.Name) and callback.id == "resume_checkout":
-                    resume_registration = index
-            if isinstance(call.args[0], ast.Name) and call.args[0].id == "order_conv":
-                order_registration = index
-                order_call = call
+                    resume_registration = node.lineno
 
         self.assertIsNotNone(resume_registration, "checkout callback must have a standalone handler")
         self.assertIsNotNone(order_registration, "order conversation must be registered")
         self.assertLess(resume_registration, order_registration)
 
-        nested_callbacks = [
+        nested_resume_callbacks = [
             node for node in ast.walk(order_call)
             if isinstance(node, ast.Call)
             and getattr(node.func, "id", None) == "CallbackQueryHandler"
+            and node.args
+            and isinstance(node.args[0], ast.Name)
+            and node.args[0].id == "resume_checkout"
         ]
-        self.assertEqual(nested_callbacks, [], "resume callback must not depend on WAITING_RECEIPT")
+        self.assertEqual(
+            nested_resume_callbacks,
+            [],
+            "resume callback must not depend on an active order-conversation state",
+        )
 
     def test_stale_resume_button_cannot_create_a_second_payment_prompt(self):
         user_data = {
@@ -261,7 +270,8 @@ class CheckoutDraftTests(unittest.TestCase):
             application=SimpleNamespace(user_data={123: data}),
             bot=SimpleNamespace(send_message=send_message),
         )
-        with patch("database.record_analytics_event", return_value=True):
+        with patch("database.record_analytics_event", return_value=True), \
+             patch.object(jobs, "claim_checkout_reminder", return_value=True):
             asyncio.run(jobs.checkout_draft_maintenance(context))
             asyncio.run(jobs.checkout_draft_maintenance(context))
 
@@ -289,10 +299,13 @@ class CheckoutDraftTests(unittest.TestCase):
             bot=SimpleNamespace(send_message=send_message),
         )
 
-        with patch("database.record_analytics_event", return_value=True) as record:
+        with patch("database.record_analytics_event", return_value=True) as record, \
+             patch.object(jobs, "claim_checkout_reminder", return_value=True), \
+             patch.object(jobs, "release_checkout_reminder") as release:
             asyncio.run(jobs.checkout_draft_maintenance(context))
             self.assertFalse(data["payment_prompt_notified"])
             self.assertTrue(data["payment_prompt_expiry_tracked"])
+            release.assert_called_once_with(123, 1)
             asyncio.run(jobs.checkout_draft_maintenance(context))
 
         self.assertEqual(send_message.await_count, 2)

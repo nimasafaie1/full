@@ -16,11 +16,22 @@ os.environ.setdefault("CHAPALMA_PERSISTENCE_FILE", str(_project_dir / "test_bot_
 
 BOT_TOKEN = os.getenv("BOT_TOKEN", "")
 GROUP_ID = int(os.getenv("GROUP_ID", "0"))
+EXAM_CHANNEL_ID = int(os.getenv("EXAM_CHANNEL_ID", "0"))
 DROP_PENDING_UPDATES = True
 PERSISTENCE_FILE = os.getenv("CHAPALMA_PERSISTENCE_FILE", str(_project_dir / "test_bot_persistence.pkl"))
 
-ADMIN_IDS = {65653596}
-OWNER_IDS = {65653596}
+def _parse_id_set(env_name: str, default_value: str) -> set[int]:
+    raw = os.getenv(env_name, default_value)
+    try:
+        return {int(value.strip()) for value in raw.split(",") if value.strip()}
+    except ValueError as exc:
+        raise RuntimeError(f"{env_name} must contain comma-separated Telegram numeric IDs") from exc
+
+
+# Fail closed: never grant administrator access to a baked-in test account.
+# Configure real Telegram numeric IDs only in the protected .env/environment.
+ADMIN_IDS = _parse_id_set("ADMIN_IDS", "")
+OWNER_IDS = _parse_id_set("OWNER_IDS", "")
 
 def is_admin_user(user_id):
     return user_id in ADMIN_IDS or user_id in OWNER_IDS
@@ -28,5 +39,6 @@ def is_admin_user(user_id):
 def is_owner_user(user_id):
     return user_id in OWNER_IDS
 
-CARD_NUMBER = ""
-CARD_HOLDER = ""
+CARD_NUMBER = os.getenv("CARD_NUMBER", "")
+CARD_HOLDER = os.getenv("CARD_HOLDER", "")
+BACKUP_ENCRYPTION_KEY = os.getenv("BACKUP_ENCRYPTION_KEY", "")

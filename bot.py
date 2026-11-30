@@ -36,10 +36,10 @@ for _stream in (_sys.stdout, _sys.stderr):
     except (AttributeError, ValueError, OSError):
         pass
 
-from config import BOT_TOKEN, GROUP_ID, DROP_PENDING_UPDATES, PERSISTENCE_FILE
+from config import BOT_TOKEN, GROUP_ID, EXAM_CHANNEL_ID, DROP_PENDING_UPDATES, PERSISTENCE_FILE
 from database import create_tables
 from prices import TEACHERS
-from keyboards import teacher_label, CUSTOM_FILE_BUTTON, EXAMS_BUTTON, RESTART_BUTTON
+from keyboards import teacher_label, CUSTOM_FILE_BUTTON, EXAMS_BUTTON, RESTART_BUTTON, PRINT_PENDING_FILE_BUTTON
 from states import (
     NAME,
     CHOOSING_GRADE,
@@ -82,6 +82,7 @@ from states import (
     ADMIN_BOOKLET_CHAPTER,
     ADMIN_BOOKLET_TITLE,
     ADMIN_BOOKLET_VERSIONS,
+    ADMIN_EMAMI_CHEMISTRY_FILE,
     CHOOSING_KONKUR_TYPE,
     CHOOSING_KONKUR_YEAR,
     CHOOSING_KONKUR_SESSION,
@@ -112,6 +113,7 @@ from handlers import (
     receive_phone,
     receive_receipt,
     resume_checkout,
+    cancel_incomplete_checkout,
     cancel,
     handle_group_confirmation,
     handle_payment_callback,
@@ -130,6 +132,10 @@ from handlers import (
     choose_exam_grade,
     choose_exam_date,
     choose_exam_action,
+    start_exam_print_from_inline,
+    start_pending_exam_print,
+    channel_exam_print_entry,
+    attach_exam_print_button_to_channel_post,
     choose_exam_answer_include,
     choose_exam_quantity,
     receive_exam_quantity_custom,
@@ -162,6 +168,10 @@ from handlers import (
     admin_receive_booklet_title,
     admin_choose_booklet_versions,
     admin_receive_booklet_price,
+    start_emami_chemistry_print,
+    cmd_start_emami_chemistry_upload,
+    admin_receive_emami_chemistry_file,
+    admin_cancel_emami_chemistry_upload,
 )
 from jobs import (
     daily_backup,
@@ -208,12 +218,15 @@ builder = Application.builder().token(BOT_TOKEN)
 # --------------------------------------------------------------------------
 try:
     from telegram.ext import PicklePersistence
-    persistence = PicklePersistence(filepath=PERSISTENCE_FILE)
+    persistence = PicklePersistence(filepath=PERSISTENCE_FILE, update_interval=5)
     builder = builder.persistence(persistence)
     HAS_PERSISTENCE = True
-except ImportError:
-    print("⚠️ PicklePersistence در دسترس نیست؛ ربات بدون حافظه‌ی دائمی اجرا میشه.")
-    HAS_PERSISTENCE = False
+except ImportError as exc:
+    # Persistent user_data is required for safe checkout continuation and
+    # one-time reminder semantics; silently running without it is unsafe.
+    raise RuntimeError(
+        "PicklePersistence is required. Install the declared python-telegram-bot dependency."
+    ) from exc
 
 app = builder.build()
 
@@ -311,13 +324,20 @@ order_conv = ConversationHandler(
             filters.ChatType.PRIVATE & filters.Regex(f"^{re.escape(RESTART_BUTTON)}$"),
             restart_order,
         ),
+        MessageHandler(
+            filters.ChatType.PRIVATE & filters.Regex(f"^{re.escape(PRINT_PENDING_FILE_BUTTON)}$"),
+            start_pending_exam_print,
+        ),
         MessageHandler(filters.ChatType.PRIVATE & filters.Regex(teacher_regex), start_order_flow),
         MessageHandler(filters.ChatType.PRIVATE & filters.Regex(f"^{re.escape(CUSTOM_FILE_BUTTON)}$"), start_order_flow),
         MessageHandler(filters.ChatType.PRIVATE & filters.Regex(f"^{re.escape(EXAMS_BUTTON)}$"), start_order_flow),
     ],
     states={
         CHOOSING_GRADE: [MessageHandler(filters.TEXT & ~filters.COMMAND, choose_grade)],
-        CHOOSING_CHAPTER: [MessageHandler(filters.TEXT & ~filters.COMMAND, choose_chapter)],
+        CHOOSING_CHAPTER: [
+            CallbackQueryHandler(start_emami_chemistry_print, pattern=r"^print_emami_chemistry:\d+$"),
+            MessageHandler(filters.TEXT & ~filters.COMMAND, choose_chapter),
+        ],
         CHOOSING_COLOR: [MessageHandler(filters.TEXT & ~filters.COMMAND, choose_color)],
         CHOOSING_NAZARI_GRADE: [MessageHandler(filters.TEXT & ~filters.COMMAND, choose_nazari_grade)],
         CHOOSING_NAZARI_BOOKLET: [MessageHandler(filters.TEXT & ~filters.COMMAND, choose_nazari_booklet)],
@@ -332,7 +352,10 @@ order_conv = ConversationHandler(
         CHOOSING_EXAM_SUBJECT: [MessageHandler(filters.TEXT & ~filters.COMMAND, choose_exam_subject)],
         CHOOSING_EXAM_GRADE: [MessageHandler(filters.TEXT & ~filters.COMMAND, choose_exam_grade)],
         CHOOSING_EXAM_DATE: [MessageHandler(filters.TEXT & ~filters.COMMAND, choose_exam_date)],
-        CHOOSING_EXAM_ACTION: [MessageHandler(filters.TEXT & ~filters.COMMAND, choose_exam_action)],
+        CHOOSING_EXAM_ACTION: [
+            CallbackQueryHandler(start_exam_print_from_inline, pattern=r"^print_exam:\d+$"),
+            MessageHandler(filters.TEXT & ~filters.COMMAND, choose_exam_action),
+        ],
         CHOOSING_EXAM_ANSWER_INCLUDE: [MessageHandler(filters.TEXT & ~filters.COMMAND, choose_exam_answer_include)],
         CHOOSING_EXAM_QUANTITY: [MessageHandler(filters.TEXT & ~filters.COMMAND, choose_exam_quantity)],
         WAITING_EXAM_QUANTITY_CUSTOM: [MessageHandler(filters.TEXT & ~filters.COMMAND, receive_exam_quantity_custom)],
@@ -348,7 +371,10 @@ order_conv = ConversationHandler(
         CHOOSING_KONKUR_YEAR: [MessageHandler(filters.TEXT & ~filters.COMMAND, choose_konkur_year)],
         CHOOSING_KONKUR_SESSION: [MessageHandler(filters.TEXT & ~filters.COMMAND, choose_konkur_session)],
         CHOOSING_KONKUR_SUBJECT: [MessageHandler(filters.TEXT & ~filters.COMMAND, choose_konkur_subject)],
-        CHOOSING_KONKUR_ACTION: [MessageHandler(filters.TEXT & ~filters.COMMAND, choose_konkur_action)],
+        CHOOSING_KONKUR_ACTION: [
+            CallbackQueryHandler(start_exam_print_from_inline, pattern=r"^print_exam:\d+$"),
+            MessageHandler(filters.TEXT & ~filters.COMMAND, choose_konkur_action),
+        ],
 
         CHOOSING_EXAM_FINAL_ARCHIVE: [MessageHandler(filters.TEXT & ~filters.COMMAND, choose_final_exam_archive)],
 
@@ -379,6 +405,23 @@ order_conv = ConversationHandler(
 app.add_handler(
     CallbackQueryHandler(resume_checkout, pattern=r"^checkout_resume(?::\d+)?$")
 )
+
+# لغو امن پیش‌فاکتور منقضی؛ مستقل از سفارش‌ها و پرداخت‌های ثبت‌شده.
+app.add_handler(
+    CallbackQueryHandler(cancel_incomplete_checkout, pattern=r"^checkout_cancel:\d+$")
+)
+
+# دکمه کانال آزمون باید پیش از ConversationHandler خصوصی دریافت شود.
+app.add_handler(
+    CallbackQueryHandler(channel_exam_print_entry, pattern=r"^channel_print_exam:\d+$")
+)
+if EXAM_CHANNEL_ID:
+    app.add_handler(
+        MessageHandler(
+            filters.Chat(chat_id=EXAM_CHANNEL_ID) & filters.Document.ALL,
+            attach_exam_print_button_to_channel_post,
+        )
+    )
 
 app.add_handler(order_conv)
 
@@ -454,6 +497,26 @@ admin_booklet_conv = ConversationHandler(
     persistent=HAS_PERSISTENCE,
 )
 app.add_handler(admin_booklet_conv)
+
+# بارگذاری مستقل فایل مجموعه سوالات نهایی شیمی فصل اول پایه دوازدهم — فقط ادمین.
+emami_collection_conv = ConversationHandler(
+    entry_points=[
+        CommandHandler(
+            "emami_chemistry_upload",
+            cmd_start_emami_chemistry_upload,
+            filters=filters.Chat(chat_id=GROUP_ID),
+        )
+    ],
+    states={
+        ADMIN_EMAMI_CHEMISTRY_FILE: [
+            MessageHandler(filters.ALL & ~filters.COMMAND, admin_receive_emami_chemistry_file)
+        ],
+    },
+    fallbacks=[CommandHandler("cancel", admin_cancel_emami_chemistry_upload)],
+    name="emami_collection_conv",
+    persistent=HAS_PERSISTENCE,
+)
+app.add_handler(emami_collection_conv)
 
 # آخرین لایه‌ی محافظ: متن خصوصی‌ای که هیچ مکالمه‌ای آن را مصرف نکرده،
 # پاسخ راهنما می‌گیرد؛ این هندلر پیام‌های معتبر و دستورات را نمی‌رباید.
@@ -679,6 +742,7 @@ async def log_conversation_state_after_update(update, context):
         resubmit_conv,
         admin_exam_conv,
         admin_booklet_conv,
+        emami_collection_conv,
     ):
         states = list(getattr(handler, "_conversations", {}).values())
         if states:

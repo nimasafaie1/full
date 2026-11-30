@@ -1,0 +1,262 @@
+import asyncio
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+# Isolate every database import from any project or production database.
+_TEST_ROOT = tempfile.TemporaryDirectory(prefix="chapalma_feature_tests_")
+os.environ["CHAPALMA_DB_NAME"] = str(Path(_TEST_ROOT.name) / "tests.db")
+
+import database
+import handlers
+import jobs
+from jobs import PAYMENT_PROMPT_TIMEOUT_SECONDS as JOB_PAYMENT_TIMEOUT
+from order_documents import create_order_documents
+
+
+class RequestedFeatureTests(unittest.TestCase):
+    def setUp(self):
+        self._old_db_name = database.DB_NAME
+        database.DB_NAME = str(Path(_TEST_ROOT.name) / f"case_{self.id().split('.')[-1]}.db")
+        if Path(database.DB_NAME).exists():
+            Path(database.DB_NAME).unlink()
+        database.create_tables()
+
+    def tearDown(self):
+        database.DB_NAME = self._old_db_name
+
+    def test_checkout_cycles_are_monotonic_and_reminders_are_unique(self):
+        first = database.next_checkout_cycle(123456)
+        second = database.next_checkout_cycle(123456)
+        legacy_safe = database.next_checkout_cycle(123456, minimum_current=8)
+        self.assertEqual((first, second, legacy_safe), (1, 2, 9))
+        self.assertTrue(database.claim_checkout_reminder(123456, first))
+        self.assertFalse(database.claim_checkout_reminder(123456, first))
+        self.assertTrue(database.claim_checkout_reminder(123456, second))
+
+    def test_emami_collection_is_replaceable_and_page_count_is_preserved(self):
+        database.save_emami_chemistry_collection("file-id-one", 17, uploaded_by=123)
+        first = database.get_emami_chemistry_collection()
+        self.assertEqual(first["pages"], 17)
+        self.assertEqual(first["file_id"], "file-id-one")
+
+        database.save_emami_chemistry_collection("file-id-two", 21, uploaded_by=456)
+        second = database.get_emami_chemistry_collection()
+        self.assertEqual(second["pages"], 21)
+        self.assertEqual(second["file_id"], "file-id-two")
+        self.assertEqual(second["uploaded_by"], 456)
+
+    def test_exam_document_unique_id_can_be_matched(self):
+        exam_id = database.save_exam(
+            provider="قلمچی",
+            subject="تجربی",
+            grade="دوازدهم",
+            exam_date="۱۴۰۵/۰۹/۱۰",
+            question_file_id="telegram-file-id",
+            question_pages=12,
+            question_file_unique_id="stable-file-unique-id",
+        )
+        found = database.get_exam_by_question_file(file_unique_id="stable-file-unique-id")
+        self.assertEqual(found["id"], exam_id)
+
+    def test_daily_backup_is_encrypted_before_telegram_upload(self):
+        from cryptography.fernet import Fernet
+        import jobs
+
+        import sqlite3
+        jobs.DB_NAME = database.DB_NAME
+        conn = sqlite3.connect(database.DB_NAME)
+        conn.execute("CREATE TABLE IF NOT EXISTS backup_fixture (value TEXT)")
+        conn.execute("INSERT INTO backup_fixture(value) VALUES ('customer database test fixture')")
+        conn.commit()
+        conn.close()
+        key = Fernet.generate_key()
+        captured = []
+
+        async def capture_document(**kwargs):
+            captured.append(kwargs["document"].read())
+
+        context = SimpleNamespace(bot=SimpleNamespace(send_document=AsyncMock(side_effect=capture_document)))
+        from unittest.mock import patch
+        with patch.dict(os.environ, {"BACKUP_ENCRYPTION_KEY": key.decode()}):
+            asyncio.run(jobs.daily_backup(context))
+
+        self.assertEqual(len(captured), 1)
+        self.assertNotIn(b"customer database test fixture", captured[0])
+        decrypted = Fernet(key).decrypt(captured[0])
+        with tempfile.NamedTemporaryFile(suffix=".db") as restored:
+            restored.write(decrypted)
+            restored.flush()
+            restored_conn = sqlite3.connect(restored.name)
+            value = restored_conn.execute("SELECT value FROM backup_fixture ORDER BY rowid DESC LIMIT 1").fetchone()[0]
+            restored_conn.close()
+        self.assertEqual(value, "customer database test fixture")
+
+
+    def test_a6_documents_include_shipping_label_only_for_shipped_orders(self):
+        with tempfile.TemporaryDirectory() as output:
+            pickup = create_order_documents(
+                order_id=101,
+                customer_name="آزمایش کاربر",
+                phone="09120000000",
+                items=[{"chapter": "فصل ۱", "teacher": "امامی", "grade": "دوازدهم", "quantity": 2}],
+                delivery="تحویل حضوری",
+                address=None,
+                output_dir=output,
+            )
+            self.assertEqual(set(pickup), {"packing_slip"})
+            from pypdf import PdfReader
+            page = PdfReader(pickup["packing_slip"]).pages[0]
+            self.assertAlmostEqual(float(page.mediabox.width), 105 * 72 / 25.4, delta=1)
+            self.assertAlmostEqual(float(page.mediabox.height), 148 * 72 / 25.4, delta=1)
+
+        with tempfile.TemporaryDirectory() as output:
+            shipped = create_order_documents(
+                order_id=102,
+                customer_name="آزمایش کاربر",
+                phone="09120000000",
+                items=[{"file_name": "sample.pdf", "quantity": 1}],
+                delivery="ارسال به آدرس شخصی",
+                address="نشانی آزمایشی",
+                output_dir=output,
+            )
+            self.assertEqual(set(shipped), {"packing_slip", "shipping_label"})
+
+    def test_payment_prompt_timeout_remains_sixty_minutes(self):
+        self.assertEqual(handlers.PAYMENT_PROMPT_TIMEOUT_SECONDS, 60 * 60)
+        self.assertEqual(JOB_PAYMENT_TIMEOUT, 60 * 60)
+
+    def test_pickup_payment_prompt_contains_address_and_hours(self):
+        message = SimpleNamespace(
+            from_user=SimpleNamespace(id=9001),
+            reply_text=AsyncMock(),
+        )
+        context = SimpleNamespace(user_data={
+            "checkout": {"delivery": "تحویل حضوری", "price": 120000}
+        })
+        from unittest.mock import patch
+        with patch("config.CARD_NUMBER", "1111222233334444"), \
+             patch("config.CARD_HOLDER", "چاپ آلما"):
+            asyncio.run(handlers._send_payment_prompt(message, context, user_id=9001))
+        sent_text = message.reply_text.await_args.args[0]
+        self.assertIn("میدان کاخ، پاساژ سرمایه، طبقه همکف، واحد ۱۶، چاپ آلما", sent_text)
+        self.assertIn("۱۱:۰۰ تا ۱۷:۳۰", sent_text)
+
+    def test_shipped_payment_prompt_does_not_contain_pickup_address(self):
+        message = SimpleNamespace(
+            from_user=SimpleNamespace(id=9002),
+            reply_text=AsyncMock(),
+        )
+        context = SimpleNamespace(user_data={
+            "checkout": {"delivery": "ارسال به آدرس شخصی", "price": 120000}
+        })
+        from unittest.mock import patch
+        with patch("config.CARD_NUMBER", "1111222233334444"), \
+             patch("config.CARD_HOLDER", "چاپ آلما"):
+            asyncio.run(handlers._send_payment_prompt(message, context, user_id=9002))
+        sent_text = message.reply_text.await_args.args[0]
+        self.assertNotIn("میدان کاخ", sent_text)
+        self.assertNotIn("۱۱:۰۰ تا ۱۷:۳۰", sent_text)
+
+
+class DraftCancellationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_cancel_clears_only_matching_unpaid_draft(self):
+        message = SimpleNamespace(
+            chat=SimpleNamespace(type="private"),
+            chat_id=123,
+            edit_reply_markup=AsyncMock(),
+            reply_text=AsyncMock(),
+        )
+        query = SimpleNamespace(
+            data="checkout_cancel:7",
+            from_user=SimpleNamespace(id=123),
+            message=message,
+            answer=AsyncMock(),
+        )
+        update = SimpleNamespace(callback_query=query)
+        user_data = {
+            "checkout_generation": 7,
+            "payment_prompt_cycle": 7,
+            "payment_prompt_expired": True,
+            "payment_prompt_notified": True,
+            "cart": [{"type": "custom", "file_name": "sample.pdf"}],
+            "checkout": {"delivery": "تحویل حضوری"},
+            "user_profile": {"full_name": "Keep me"},
+        }
+        context = SimpleNamespace(user_data=user_data)
+
+        result = await handlers.cancel_incomplete_checkout(update, context)
+
+        self.assertEqual(result, handlers.ConversationHandler.END)
+        self.assertNotIn("cart", user_data)
+        self.assertNotIn("checkout", user_data)
+        self.assertEqual(user_data["checkout_generation"], 7)
+        self.assertEqual(user_data["user_profile"], {"full_name": "Keep me"})
+        message.reply_text.assert_awaited_once()
+
+    async def test_cancel_refuses_when_a_real_order_receipt_exists(self):
+        message = SimpleNamespace(
+            chat=SimpleNamespace(type="private"),
+            chat_id=123,
+            edit_reply_markup=AsyncMock(),
+            reply_text=AsyncMock(),
+        )
+        query = SimpleNamespace(
+            data="checkout_cancel:7",
+            from_user=SimpleNamespace(id=123),
+            message=message,
+            answer=AsyncMock(),
+        )
+        update = SimpleNamespace(callback_query=query)
+        user_data = {
+            "payment_prompt_cycle": 7,
+            "payment_prompt_expired": True,
+            "payment_prompt_notified": True,
+            "receipt_order_id": 88,
+            "cart": [{"type": "custom"}],
+            "checkout": {"price": 1000},
+        }
+        context = SimpleNamespace(user_data=user_data)
+
+        await handlers.cancel_incomplete_checkout(update, context)
+
+        self.assertEqual(user_data["receipt_order_id"], 88)
+        self.assertIn("cart", user_data)
+        self.assertIn("checkout", user_data)
+        message.reply_text.assert_not_awaited()
+
+    async def test_old_cancel_button_cannot_clear_a_newer_checkout(self):
+        message = SimpleNamespace(
+            chat=SimpleNamespace(type="private"),
+            chat_id=123,
+            edit_reply_markup=AsyncMock(),
+            reply_text=AsyncMock(),
+        )
+        query = SimpleNamespace(
+            data="checkout_cancel:6",
+            from_user=SimpleNamespace(id=123),
+            message=message,
+            answer=AsyncMock(),
+        )
+        update = SimpleNamespace(callback_query=query)
+        user_data = {
+            "payment_prompt_cycle": 7,
+            "payment_prompt_expired": True,
+            "payment_prompt_notified": True,
+            "cart": [{"type": "custom"}],
+            "checkout": {"price": 1000},
+        }
+        context = SimpleNamespace(user_data=user_data)
+
+        await handlers.cancel_incomplete_checkout(update, context)
+
+        self.assertIn("cart", user_data)
+        self.assertIn("checkout", user_data)
+        query.answer.assert_awaited_once()
+
+
+if __name__ == "__main__":
+    unittest.main()

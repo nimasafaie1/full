@@ -59,7 +59,7 @@ async def error_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     try:
-        await message.reply_text(UNEXPECTED_ERROR_MESSAGE)
+        await message.reply_text(UNEXPECTED_ERROR_MESSAGE + _support_contact_suffix())
     except Exception as exc:
         logger.error(
             "ارسال پیام خطا به کاربر ناموفق بود: %s: %s", type(exc).__name__, exc
@@ -110,6 +110,7 @@ from states import (
     ADMIN_BOOKLET_CHAPTER,
     ADMIN_BOOKLET_TITLE,
     ADMIN_BOOKLET_VERSIONS,
+    ADMIN_EMAMI_CHEMISTRY_FILE,
     CHOOSING_KONKUR_TYPE,
     CHOOSING_KONKUR_YEAR,
     CHOOSING_KONKUR_SESSION,
@@ -226,6 +227,8 @@ from keyboards import (
     exam_date_from_label,
     exam_after_file_keyboard,
     PRINT_THIS_FILE_BUTTON,
+    EMAMI_CHEMISTRY_COLLECTION_BUTTON,
+    PRINT_PENDING_FILE_BUTTON,
     exam_answer_keyboard,
     WITH_ANSWER_BUTTON,
     ONLY_QUESTION_BUTTON,
@@ -253,7 +256,15 @@ from keyboards import (
     final_exam_archive_from_label,
     _nav_rows,
 )
-from config import GROUP_ID, is_admin_user, is_owner_user
+from config import GROUP_ID, ADMIN_IDS, OWNER_IDS, is_admin_user, is_owner_user
+
+
+def _support_contact_suffix() -> str:
+    """Expose only configured support IDs in customer-facing help/error messages."""
+    ids = sorted(set(ADMIN_IDS) | set(OWNER_IDS))
+    if not ids:
+        return "\n\nلطفاً از طریق راه ارتباطی رسمی چاپ آلما پیگیری کنید."
+    return "\n\nشناسه تلگرام ادمین برای پیگیری: " + "، ".join(str(value) for value in ids)
 
 
 # ---------------------------------------------------------------------------
@@ -554,18 +565,35 @@ async def _send_payment_prompt(message, context, resumed=False, user_id=None):
 
     user_data = context.user_data
     user_data.setdefault("draft_created_at", datetime.now().timestamp())
-    cycle = int(user_data.get("payment_prompt_cycle", 0)) + 1
-    user_data["payment_prompt_cycle"] = cycle
     if user_id is None:
         user = getattr(message, "from_user", None)
         user_id = getattr(user, "id", None)
+    current_generation = max(
+        int(user_data.get("checkout_generation", 0) or 0),
+        int(user_data.get("payment_prompt_cycle", 0) or 0),
+    )
+    if user_id is not None:
+        from database import next_checkout_cycle
+        cycle = next_checkout_cycle(int(user_id), minimum_current=current_generation)
+    else:
+        cycle = current_generation + 1
+    user_data["checkout_generation"] = cycle
+    user_data["payment_prompt_cycle"] = cycle
     checkout = user_data.get("checkout") or {}
+    pickup_info = ""
+    if checkout.get("delivery") == "تحویل حضوری":
+        pickup_info = (
+            "\n\n🏪 محل تحویل حضوری:\n"
+            "میدان کاخ، پاساژ سرمایه، طبقه همکف، واحد ۱۶، چاپ آلما\n"
+            "🕚 ساعت مراجعه: همه‌روزه از ۱۱:۰۰ تا ۱۷:۳۰"
+        )
     if not CARD_NUMBER:
         text = (
             "✅ اطلاعات سفارش شما ثبت شد.\n\n"
             f"💳 مبلغ نهایی {format_price(checkout.get('price'))} — "
             "شماره کارت در حال حاضر تنظیم نشده است؛ لطفاً برای دریافت شماره کارت "
-            "با پشتیبانی تماس بگیرید."
+            "با پشتیبانی تماس بگیرید." + _support_contact_suffix()
+            + pickup_info
         )
     else:
         card_line = f"به نام: {CARD_HOLDER}\n" if CARD_HOLDER else ""
@@ -577,6 +605,7 @@ async def _send_payment_prompt(message, context, resumed=False, user_id=None):
             f"{card_line}\n"
             "بعد از واریز، لطفاً عکس فیش/رسید واریزی رو همین‌جا ارسال کنید.\n"
             "⏰ مهلت ارسال رسید: ۶۰ دقیقه"
+            + pickup_info
         )
     try:
         await message.reply_text(text, reply_markup=restart_keyboard())
@@ -721,14 +750,27 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     except Exception:
         pass
 
+    for arg in getattr(context, "args", []) or []:
+        if arg.startswith("print_exam_"):
+            try:
+                context.user_data["pending_print_exam_id"] = int(arg.removeprefix("print_exam_"))
+            except ValueError:
+                context.user_data.pop("pending_print_exam_id", None)
+
     old_user = get_user(user.id)
 
     if old_user:
-        await update.message.reply_text(
-            "👋 خوش آمدید.\n\n"
-            "لطفاً نوع سفارش را انتخاب کنید:",
-            reply_markup=main_keyboard()
-        )
+        if context.user_data.get("pending_print_exam_id"):
+            await update.message.reply_text(
+                "فایل آزمون انتخاب شد. برای ادامه سفارش چاپ، دکمه زیر را بزنید:",
+                reply_markup=ReplyKeyboardMarkup([[PRINT_PENDING_FILE_BUTTON]], resize_keyboard=True),
+            )
+        else:
+            await update.message.reply_text(
+                "👋 خوش آمدید.\n\n"
+                "لطفاً نوع سفارش را انتخاب کنید:",
+                reply_markup=main_keyboard()
+            )
         return ConversationHandler.END
 
     await update.message.reply_text(
@@ -749,11 +791,18 @@ async def get_name(update: Update, context: ContextTypes.DEFAULT_TYPE):
         pass
     save_user(user.id, user.username, full_name, None)
 
-    await update.message.reply_text(
-        f"✅ نام شما ثبت شد:\n{full_name}\n\n"
-        "حالا می‌توانید سفارش خود را شروع کنید:",
-        reply_markup=main_keyboard()
-    )
+    if context.user_data.get("pending_print_exam_id"):
+        await update.message.reply_text(
+            f"✅ نام شما ثبت شد:\n{full_name}\n\n"
+            "فایل آزمون انتخاب شده است. برای ادامه سفارش چاپ، دکمه زیر را بزنید:",
+            reply_markup=ReplyKeyboardMarkup([[PRINT_PENDING_FILE_BUTTON]], resize_keyboard=True),
+        )
+    else:
+        await update.message.reply_text(
+            f"✅ نام شما ثبت شد:\n{full_name}\n\n"
+            "حالا می‌توانید سفارش خود را شروع کنید:",
+            reply_markup=main_keyboard()
+        )
 
     return ConversationHandler.END
 
@@ -771,7 +820,10 @@ async def restart_order(update: Update, context: ContextTypes.DEFAULT_TYPE):
     بنابراین ثبت‌نام از این مسیر انجام نمی‌شود و کاربر به /start هدایت می‌گردد
     (مرحله‌ی NAME متعلق به registration_conv است، نه order_conv).
     """
+    checkout_generation = context.user_data.get("checkout_generation", 0)
     context.user_data.clear()
+    if checkout_generation:
+        context.user_data["checkout_generation"] = checkout_generation
 
     user = update.effective_user
     if user is not None and not get_user(user.id):
@@ -1187,7 +1239,7 @@ async def choose_nazari_booklet(update: Update, context: ContextTypes.DEFAULT_TY
         teacher="نظری", grade=grade, item_key=booklet_name,
     )
     if price is None:
-        await update.message.reply_text("قیمت برای این جزوه تنظیم نشده است. لطفاً با ادمین تماس بگیرید.")
+        await update.message.reply_text("قیمت برای این جزوه تنظیم نشده است. لطفاً با ادمین تماس بگیرید." + _support_contact_suffix())
         return CHOOSING_NAZARI_BOOKLET
 
     order["type"] = "nazari"
@@ -1220,6 +1272,38 @@ async def choose_chapter(update: Update, context: ContextTypes.DEFAULT_TYPE):
             reply_markup=grade_keyboard()
         )
         return CHOOSING_GRADE
+
+    if text == EMAMI_CHEMISTRY_COLLECTION_BUTTON:
+        if teacher != "امامی" or grade != "دوازدهم":
+            await update.message.reply_text("این مجموعه برای این انتخاب در دسترس نیست.")
+            return CHOOSING_CHAPTER
+        from database import get_emami_chemistry_collection
+        collection = get_emami_chemistry_collection()
+        if not collection:
+            await update.message.reply_text(
+                "فایل مجموعه سوالات هنوز توسط ادمین ثبت نشده است. لطفاً بعداً دوباره بررسی کنید."
+                + _support_contact_suffix(),
+                reply_markup=chapter_keyboard(grade, teacher),
+            )
+            return CHOOSING_CHAPTER
+        sent = await _safe_send_document(
+            context.bot,
+            chat_id=update.effective_chat.id,
+            document=collection["file_id"],
+            caption=(
+                "📄 مجموعه سوالات نهایی شیمی فصل اول پایه دوازدهم"
+                f" — {collection['pages']} صفحه"
+            ),
+            reply_markup=InlineKeyboardMarkup([[
+                InlineKeyboardButton(
+                    "🖨 پرینت این فایل",
+                    callback_data=f"print_emami_chemistry:{collection['id']}",
+                )
+            ]]),
+        )
+        if not sent:
+            await update.message.reply_text(FILE_SEND_FAILED_MESSAGE)
+        return CHOOSING_CHAPTER
 
     chapter = chapter_from_label(text, grade, teacher)
 
@@ -1649,6 +1733,7 @@ async def choose_exam_date(update: Update, context: ContextTypes.DEFAULT_TYPE):
             chat_id=update.effective_chat.id,
             document=exam["question_file_id"],
             caption=f"📄 دفترچه سؤال — {exam['provider']} {exam['exam_date']}",
+            reply_markup=_exam_print_inline_keyboard(exam["id"]),
         )
         if not sent:
             await _safe_reply_text(update, FILE_SEND_FAILED_MESSAGE)
@@ -1684,6 +1769,264 @@ def _exam_back_target_before_date(browse: dict):
         return CHOOSING_EXAM_SUBJECT, "درس رو انتخاب کن:", exam_subject_keyboard(provider)
     
     return CHOOSING_EXAM_GRADE, "پایه رو انتخاب کن:", exam_grade_keyboard()
+
+
+async def start_emami_chemistry_print(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Start the existing exam print-order path from the collection's inline button."""
+    query = update.callback_query
+    if query is None:
+        return ConversationHandler.END
+    try:
+        collection_id = int((query.data or "").split(":", 1)[1])
+    except (IndexError, TypeError, ValueError):
+        await query.answer("درخواست معتبر نیست.", show_alert=True)
+        return CHOOSING_CHAPTER
+
+    from database import get_emami_chemistry_collection
+    collection = get_emami_chemistry_collection()
+    if not collection or collection_id != int(collection["id"]):
+        await query.answer("این فایل دیگر در دسترس نیست.", show_alert=True)
+        return CHOOSING_CHAPTER
+
+    exam = {
+        "id": collection["id"],
+        "provider": "مجموعه سوالات نهایی",
+        "subject": "شیمی",
+        "grade": "دوازدهم",
+        "exam_date": "فصل اول",
+        "question_file_id": collection["file_id"],
+        "question_pages": collection["pages"],
+        "answer_file_id": None,
+        "answer_pages": None,
+    }
+    context.user_data["exam_browse"] = {
+        "provider": exam["provider"],
+        "subject": exam["subject"],
+        "grade": exam["grade"],
+        "exam": exam,
+        "answer_include": False,
+    }
+    await query.answer()
+    units = math.ceil(int(collection["pages"]) / 2)
+    per_copy = get_exam_print_price_per_page("پشت‌ورو") * units
+    await query.message.reply_text(
+        "🖨 سفارش چاپ مجموعه سوالات شیمی\n"
+        f"📄 تعداد صفحات: {collection['pages']}\n"
+        f"💰 هزینه هر نسخه (سیاه‌وسفید، پشت‌ورو): {format_price(per_copy)}\n\n"
+        "تعداد نسخه را انتخاب کنید:",
+        reply_markup=exam_quantity_keyboard(),
+    )
+    return CHOOSING_EXAM_QUANTITY
+
+
+async def cmd_start_emami_chemistry_upload(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not await _require_admin(update):
+        return ConversationHandler.END
+    context.user_data["admin_emami_chemistry_upload"] = True
+    await update.message.reply_text(
+        "لطفاً فایل PDF مجموعه سوالات نهایی شیمی فصل اول پایه دوازدهم را ارسال کنید.\n"
+        "این فایل جایگزین نسخه قبلی این مجموعه خواهد شد. برای انصراف /cancel را بفرستید."
+    )
+    return ADMIN_EMAMI_CHEMISTRY_FILE
+
+
+async def admin_cancel_emami_chemistry_upload(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    context.user_data.pop("admin_emami_chemistry_upload", None)
+    await update.message.reply_text("بارگذاری مجموعه لغو شد.")
+    return ConversationHandler.END
+
+
+async def admin_receive_emami_chemistry_file(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not await _require_admin(update):
+        return ConversationHandler.END
+    if getattr(update.message, "text", None) == "/cancel":
+        context.user_data.pop("admin_emami_chemistry_upload", None)
+        await update.message.reply_text("بارگذاری لغو شد.")
+        return ConversationHandler.END
+
+    document = getattr(update.message, "document", None)
+    if document is None or not (document.file_name or "").lower().endswith(".pdf"):
+        await update.message.reply_text("فقط فایل PDF معتبر ارسال کنید.")
+        return ADMIN_EMAMI_CHEMISTRY_FILE
+    if document.file_size and document.file_size > MAX_FILE_SIZE_BYTES:
+        await update.message.reply_text(
+            f"حجم فایل بیش از حد مجاز است؛ حداکثر {MAX_FILE_SIZE_MB} مگابایت."
+        )
+        return ADMIN_EMAMI_CHEMISTRY_FILE
+
+    file_name = os.path.basename((document.file_name or "emami_chemistry_collection.pdf").replace("\\", "/")) or "emami_chemistry_collection.pdf"
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        local_path = os.path.join(tmp_dir, file_name)
+        if not await _safe_download(context.bot, document.file_id, local_path):
+            await update.message.reply_text(FILE_DOWNLOAD_FAILED_MESSAGE)
+            return ADMIN_EMAMI_CHEMISTRY_FILE
+        try:
+            pages = count_pages(local_path, file_name)
+        except PageCountError as exc:
+            await update.message.reply_text(str(exc))
+            return ADMIN_EMAMI_CHEMISTRY_FILE
+
+    from database import save_emami_chemistry_collection
+    save_emami_chemistry_collection(
+        file_id=document.file_id,
+        pages=pages,
+        uploaded_by=update.effective_user.id if update.effective_user else None,
+    )
+    context.user_data.pop("admin_emami_chemistry_upload", None)
+    await update.message.reply_text(
+        "✅ فایل مجموعه سوالات نهایی شیمی فصل اول پایه دوازدهم ثبت شد.\n"
+        f"تعداد صفحات: {pages}\n"
+        "نسخه قبلی این مجموعه با فایل جدید جایگزین شد."
+    )
+    return ConversationHandler.END
+
+
+def _exam_print_inline_keyboard(exam_id: int):
+    return InlineKeyboardMarkup([[
+        InlineKeyboardButton("🖨 پرینت این فایل", callback_data=f"print_exam:{int(exam_id)}")
+    ]])
+
+
+async def _begin_exam_print_flow(message, context: ContextTypes.DEFAULT_TYPE, exam: dict):
+    context.user_data["exam_browse"] = {
+        "provider": exam.get("provider"),
+        "subject": exam.get("subject"),
+        "grade": exam.get("grade"),
+        "exam": exam,
+        "answer_include": False,
+    }
+    if not _exam_question_pages_ready(exam):
+        await message.reply_text(EXAM_PAGES_MISSING_MESSAGE)
+        return CHOOSING_EXAM_ACTION
+
+    if exam.get("answer_file_id"):
+        await message.reply_text(
+            "📄 تعداد صفحات دفترچه سؤال: "
+            f"{exam.get('question_pages')}\n\nآیا پاسخنامه هم چاپ شود؟",
+            reply_markup=exam_answer_keyboard(),
+        )
+        return CHOOSING_EXAM_ANSWER_INCLUDE
+
+    units = math.ceil(int(exam["question_pages"]) / 2)
+    per_copy = get_exam_print_price_per_page("پشت‌ورو") * units
+    await message.reply_text(
+        "🖨 سفارش چاپ فایل آزمون\n"
+        f"📄 تعداد صفحات: {exam['question_pages']}\n"
+        f"💰 هزینه هر نسخه (سیاه‌وسفید، پشت‌ورو): {format_price(per_copy)}\n\n"
+        "تعداد نسخه را انتخاب کنید:",
+        reply_markup=exam_quantity_keyboard(),
+    )
+    return CHOOSING_EXAM_QUANTITY
+
+
+async def start_pending_exam_print(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if getattr(update.message, "text", None) != PRINT_PENDING_FILE_BUTTON:
+        return ConversationHandler.END
+    exam_id = context.user_data.pop("pending_print_exam_id", None)
+    if not exam_id:
+        await update.message.reply_text("درخواست چاپ معلقی پیدا نشد.", reply_markup=main_keyboard())
+        return ConversationHandler.END
+    exam = get_exam(int(exam_id))
+    if not exam or not exam.get("question_file_id"):
+        await update.message.reply_text("فایل آزمون دیگر در دسترس نیست.", reply_markup=main_keyboard())
+        return ConversationHandler.END
+    return await _begin_exam_print_flow(update.message, context, exam)
+
+
+async def channel_exam_print_entry(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Bridge a channel PDF button to the user's private bot conversation."""
+    query = update.callback_query
+    if query is None:
+        return
+    try:
+        exam_id = int((query.data or "").split(":", 1)[1])
+    except (IndexError, TypeError, ValueError):
+        await query.answer("درخواست معتبر نیست.", show_alert=True)
+        return
+    exam = get_exam(exam_id)
+    if not exam or not exam.get("question_file_id"):
+        await query.answer("این فایل در سامانه ثبت نشده است.", show_alert=True)
+        return
+
+    await query.answer()
+    context.user_data["pending_print_exam_id"] = exam_id
+    user = query.from_user
+    if get_user(user.id):
+        try:
+            await context.bot.send_message(
+                chat_id=user.id,
+                text="فایل آزمون انتخاب شد. برای ادامه سفارش چاپ، دکمه زیر را بزنید:",
+                reply_markup=ReplyKeyboardMarkup([[PRINT_PENDING_FILE_BUTTON]], resize_keyboard=True),
+            )
+            return
+        except Exception:
+            logger.info("ارسال پیام خصوصی برای کاربر %s ممکن نشد؛ لینک شروع نمایش داده می‌شود", user.id)
+
+    bot_info = await context.bot.get_me()
+    deep_link = f"https://t.me/{bot_info.username}?start=print_exam_{exam_id}"
+    link_markup = InlineKeyboardMarkup([[
+        InlineKeyboardButton("▶️ شروع ربات و ادامه سفارش چاپ", url=deep_link)
+    ]])
+    target_chat = query.message.chat_id if query.message else user.id
+    await context.bot.send_message(
+        chat_id=target_chat,
+        text="برای ادامه سفارش چاپ این فایل، ابتدا ربات را Start کنید:",
+        reply_markup=link_markup,
+    )
+
+
+async def attach_exam_print_button_to_channel_post(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Attach the print action to a registered question PDF posted in the exam channel."""
+    message = update.channel_post or update.effective_message
+    document = getattr(message, "document", None) if message else None
+    if document is None:
+        return
+    from database import get_exam_by_question_file
+    exam = get_exam_by_question_file(
+        file_id=document.file_id,
+        file_unique_id=document.file_unique_id,
+    )
+    if not exam:
+        logger.info("فایل کانال آزمون با کاتالوگ ثبت‌شده تطبیق نداشت")
+        return
+    try:
+        await message.edit_reply_markup(
+            reply_markup=InlineKeyboardMarkup([[
+                InlineKeyboardButton(
+                    "🖨 پرینت این فایل",
+                    callback_data=f"channel_print_exam:{exam['id']}",
+                )
+            ]])
+        )
+    except Exception as exc:
+        logger.warning("افزودن دکمه چاپ به پیام کانال ممکن نشد: %s: %s", type(exc).__name__, exc)
+
+
+async def start_exam_print_from_inline(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Use the existing exam price/quantity flow when the PDF inline button is pressed."""
+    query = update.callback_query
+    if query is None:
+        return ConversationHandler.END
+    if not query.message or query.message.chat.type != "private":
+        await query.answer(
+            "برای سفارش چاپ، ابتدا ربات را در گفتگوی خصوصی باز کنید.",
+            show_alert=True,
+        )
+        return ConversationHandler.END
+
+    try:
+        exam_id = int((query.data or "").split(":", 1)[1])
+    except (IndexError, TypeError, ValueError):
+        await query.answer("درخواست معتبر نیست.", show_alert=True)
+        return CHOOSING_EXAM_ACTION
+
+    exam = get_exam(exam_id)
+    if not exam or not exam.get("question_file_id"):
+        await query.answer("این فایل دیگر در دسترس نیست.", show_alert=True)
+        return CHOOSING_EXAM_ACTION
+
+    await query.answer()
+    return await _begin_exam_print_flow(query.message, context, exam)
 
 
 async def choose_exam_action(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -2391,6 +2734,7 @@ async def choose_final_exam_archive(update: Update, context: ContextTypes.DEFAUL
         chat_id=update.effective_chat.id,
         document=exam["question_file_id"],
         caption=f"📚 آرشیو جامع امتحان نهایی — {subject}",
+        reply_markup=_exam_print_inline_keyboard(exam["id"]),
     )
     if not sent:
         await _safe_reply_text(update, FILE_SEND_FAILED_MESSAGE)
@@ -2454,7 +2798,7 @@ async def receive_file(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return WAITING_FILE
 
-    file_name = document.file_name or "file"
+    file_name = os.path.basename((document.file_name or "file").replace("\\", "/")) or "file"
 
     if document.file_size and document.file_size > MAX_FILE_SIZE_BYTES:
         await update.message.reply_text(
@@ -2883,7 +3227,7 @@ FILE_DOWNLOAD_FAILED_MESSAGE = (
 
 
 async def _safe_send_document(bot, chat_id, document=None, filename=None,
-                              caption=None, file_obj=None) -> bool:
+                              caption=None, file_obj=None, reply_markup=None) -> bool:
     """
     ارسال سند با تحمل خطا.
 
@@ -2896,6 +3240,7 @@ async def _safe_send_document(bot, chat_id, document=None, filename=None,
             document=file_obj if file_obj is not None else document,
             filename=filename,
             caption=caption,
+            reply_markup=reply_markup,
         )
         return True
     except Exception as exc:
@@ -3137,7 +3482,7 @@ async def receive_receipt(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await _safe_reply_text(
             update,
             "⚠️ رسید شما به ادمین رسید، اما ثبت آن در سامانه با مشکل مواجه شد.\n"
-            "لطفاً به ادمین اطلاع دهید تا پیگیری شود.",
+            "لطفاً به ادمین اطلاع دهید تا پیگیری شود." + _support_contact_suffix(),
             restart_keyboard(),
         )
         return WAITING_RECEIPT
@@ -3145,6 +3490,39 @@ async def receive_receipt(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await sent.edit_reply_markup(reply_markup=_payment_action_keyboard(payment_id))
     except Exception as exc:
         logger.error("افزودن دکمه‌های بررسی به پیام پرداخت %s ناموفق بود: %s", payment_id, exc)
+
+    # برگه‌های چاپی فقط در گروه مدیریت ارسال می‌شوند؛ خطای تولید/ارسال آن‌ها
+    # نباید ثبت رسید یا سفارش را برگرداند.
+    try:
+        from order_documents import create_order_documents
+        customer_name = user_row[3] if user_row and len(user_row) > 3 else (user.full_name or "")
+        customer_phone = checkout.get("phone") or (
+            user_row[4] if user_row and len(user_row) > 4 else ""
+        )
+        with tempfile.TemporaryDirectory() as output_dir:
+            documents = create_order_documents(
+                order_id=order_id,
+                customer_name=customer_name,
+                phone=customer_phone,
+                items=cart,
+                delivery=checkout.get("delivery") or "",
+                address=checkout.get("address"),
+                output_dir=output_dir,
+            )
+            for document_kind, document_path in documents.items():
+                with open(document_path, "rb") as document_file:
+                    await _safe_send_document(
+                        context.bot,
+                        chat_id=GROUP_ID,
+                        filename=os.path.basename(document_path),
+                        caption=(
+                            f"🧾 {'برگه داخل بسته' if document_kind == 'packing_slip' else 'برچسب ارسال'} "
+                            f"— سفارش #{order_id}"
+                        ),
+                        file_obj=document_file,
+                    )
+    except Exception:
+        logger.exception("تولید یا ارسال برگه‌های چاپی سفارش %s ناموفق بود", order_id)
 
     context.user_data.pop("receipt_order_id", None)
     context.user_data.pop("receipt_processing_at", None)
@@ -3182,6 +3560,68 @@ def _clear_receipt_data(context: ContextTypes.DEFAULT_TYPE):
         "draft_created_at", "draft_last_activity_at",
     ):
         context.user_data.pop(key, None)
+
+
+async def cancel_incomplete_checkout(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Cancel only the matching unpaid draft; never touch persisted orders/payments."""
+    query = update.callback_query
+    if query is None:
+        return ConversationHandler.END
+
+    try:
+        requested_cycle = int((query.data or "").split(":", 1)[1])
+    except (IndexError, TypeError, ValueError):
+        await query.answer("درخواست معتبر نیست.", show_alert=True)
+        return ConversationHandler.END
+
+    if (
+        query.message is None
+        or query.message.chat.type != "private"
+        or query.message.chat_id != query.from_user.id
+    ):
+        await query.answer("این دکمه فقط در گفتگوی خصوصی صاحب سفارش معتبر است.", show_alert=True)
+        return ConversationHandler.END
+
+    data = context.user_data
+    current_cycle = int(data.get("payment_prompt_cycle") or 0)
+    if (
+        requested_cycle <= 0
+        or requested_cycle != current_cycle
+        or not data.get("payment_prompt_expired")
+        or not data.get("payment_prompt_notified")
+    ):
+        await query.answer("این دکمه مربوط به سفارش قبلی است.", show_alert=True)
+        try:
+            await query.message.edit_reply_markup(reply_markup=None)
+        except Exception:
+            logger.debug("حذف دکمه لغو قدیمی ناموفق بود", exc_info=True)
+        return ConversationHandler.END
+
+    # رسیدی که سفارش واقعی ساخته باشد، تحت هیچ شرایطی از این مسیر لغو نمی‌شود.
+    if data.get("receipt_order_id") is not None or data.get("receipt_processing_at"):
+        await query.answer("این سفارش وارد مرحله ثبت رسید شده و از این دکمه قابل لغو نیست.", show_alert=True)
+        return ConversationHandler.END
+
+    if not isinstance(data.get("cart"), list) or not data.get("cart"):
+        await query.answer("سبد سفارش قبلاً پاک شده است.", show_alert=True)
+        try:
+            await query.message.edit_reply_markup(reply_markup=None)
+        except Exception:
+            pass
+        return ConversationHandler.END
+
+    await query.answer("سفارش پرداخت‌نشده لغو شد.")
+    _clear_receipt_data(context)
+    try:
+        await query.message.edit_reply_markup(reply_markup=None)
+    except Exception:
+        logger.debug("حذف دکمه‌های یادآوری پس از لغو ناموفق بود", exc_info=True)
+
+    await query.message.reply_text(
+        "✅ سفارش پرداخت‌نشدهٔ قبلی لغو شد. سفارش‌ها و پرداخت‌های ثبت‌شدهٔ قبلی شما تغییری نکردند.",
+        reply_markup=main_keyboard(),
+    )
+    return ConversationHandler.END
 
 
 async def cancel(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -3240,6 +3680,7 @@ def _payment_rejection_customer_message(reason_key: str, order_id: int) -> str:
         f"{explanation}\n\n"
         "برای ارسال رسید اصلاح‌شده، از دکمهٔ «ارسال مجدد فیش» استفاده کنید. "
         "اگر در این مورد سؤالی دارید، پشتیبانی چاپ آلما در خدمت شماست."
+        + _support_contact_suffix()
     )
 
 
@@ -3682,7 +4123,7 @@ async def receive_resubmitted_receipt(update: Update, context: ContextTypes.DEFA
             or user.id != rejected_payment["user_chat_id"]
             or not rejected_payment.get("rejected")
             or latest_payment["id"] != rejected_payment_id):
-        await message.reply_text("اطلاعات این درخواست در دسترس نیست. لطفاً با پشتیبانی تماس بگیرید.", reply_markup=main_keyboard())
+        await message.reply_text("اطلاعات این درخواست در دسترس نیست. لطفاً با پشتیبانی تماس بگیرید." + _support_contact_suffix(), reply_markup=main_keyboard())
         context.user_data.pop("resubmit_order_id", None)
         context.user_data.pop("resubmit_payment_id", None)
         return ConversationHandler.END
@@ -3722,7 +4163,7 @@ async def receive_resubmitted_receipt(update: Update, context: ContextTypes.DEFA
         new_payment_id = save_payment(order_id, user.id, sent.message_id)
     except Exception as exc:
         logger.error("ثبت فیش جایگزین سفارش %s ناموفق بود: %s: %s", order_id, type(exc).__name__, exc)
-        await message.reply_text("فیش به گروه رسید، اما ثبت آن با مشکل مواجه شد. لطفاً به ادمین اطلاع دهید.")
+        await message.reply_text("فیش به گروه رسید، اما ثبت آن با مشکل مواجه شد. لطفاً به ادمین اطلاع دهید." + _support_contact_suffix())
         return WAITING_RESUBMITTED_RECEIPT
     try:
         await sent.edit_reply_markup(reply_markup=_payment_action_keyboard(new_payment_id))
@@ -3774,12 +4215,15 @@ async def cmd_orders(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await update.message.reply_text(f"📭 هیچ سفارشی برای تاریخ {date_str} ثبت نشده.")
             return
 
-        with open(path, "rb") as f:
+        encrypted_path = path + ".enc"
+        from security_utils import encrypt_file
+        encrypt_file(path, encrypted_path)
+        with open(encrypted_path, "rb") as f:
             ok = await _safe_send_document(
                 context.bot,
                 chat_id=update.effective_chat.id,
-                filename=f"orders_{date_str}.xlsx",
-                caption=f"🗓️ سفارش‌های {date_str} — {count} سفارش",
+                filename=f"orders_{date_str}.xlsx.enc",
+                caption=f"🔐 گزارش رمزگذاری‌شده سفارش‌های {date_str} — {count} سفارش",
                 file_obj=f,
             )
         if not ok:
@@ -4316,7 +4760,7 @@ async def admin_receive_question_file(update: Update, context: ContextTypes.DEFA
         )
         return ADMIN_EXAM_QUESTION_FILE
 
-    file_name = document.file_name or "question.pdf"
+    file_name = os.path.basename((document.file_name or "question.pdf").replace("\\", "/")) or "question.pdf"
 
     with tempfile.TemporaryDirectory() as tmp_dir:
         local_path = os.path.join(tmp_dir, file_name)
@@ -4338,6 +4782,7 @@ async def admin_receive_question_file(update: Update, context: ContextTypes.DEFA
         return await _conversation_expired(update, context, ADMIN_EXAM_PROVIDER)
 
     data["question_file_id"] = document.file_id
+    data["question_file_unique_id"] = document.file_unique_id
     data["question_pages"] = pages
 
     await update.message.reply_text(
@@ -4367,6 +4812,7 @@ async def _save_admin_exam(update: Update, context: ContextTypes.DEFAULT_TYPE,
         question_file_id=data.get("question_file_id"),
         question_pages=data.get("question_pages"),
         answer_file_id=answer_file_id,
+        question_file_unique_id=data.get("question_file_unique_id"),
         answer_pages=answer_pages,
     )
 
@@ -4414,7 +4860,7 @@ async def admin_receive_answer_file(update: Update, context: ContextTypes.DEFAUL
         )
         return ADMIN_EXAM_ANSWER_FILE
 
-    file_name = document.file_name or "answer.pdf"
+    file_name = os.path.basename((document.file_name or "answer.pdf").replace("\\", "/")) or "answer.pdf"
 
     with tempfile.TemporaryDirectory() as tmp_dir:
         local_path = os.path.join(tmp_dir, file_name)
@@ -4439,6 +4885,8 @@ async def admin_receive_answer_file(update: Update, context: ContextTypes.DEFAUL
 # ---------------------------------------------------------------------------
 
 async def cmd_exam_list(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not await _require_admin(update):
+        return
     from export_excel import build_exams_excel
 
     with tempfile.TemporaryDirectory() as tmp_dir:
@@ -4769,6 +5217,7 @@ async def choose_konkur_action(update: Update, context: ContextTypes.DEFAULT_TYP
             chat_id=update.effective_chat.id,
             document=file_id,
             caption="📘 دفترچه آزمون",
+            reply_markup=_exam_print_inline_keyboard(exam["id"]),
         )
     elif action == "answer":
         file_id = exam.get("answer_file_id")
