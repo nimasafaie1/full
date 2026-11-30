@@ -25,7 +25,12 @@ class CheckoutDraftTests(unittest.TestCase):
             func = node.func
             if not (isinstance(func, ast.Attribute) and func.attr == "add_handler"):
                 continue
-            if not node.args or not isinstance(node.args[0], ast.Call):
+            if not node.args:
+                continue
+            if isinstance(node.args[0], ast.Name) and node.args[0].id == "order_conv":
+                order_registration = node.lineno
+                order_call = node
+            if not isinstance(node.args[0], ast.Call):
                 continue
             handler_call = node.args[0]
             handler_name = getattr(handler_call.func, "id", None)
