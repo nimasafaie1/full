@@ -111,6 +111,10 @@ from states import (
     ADMIN_BOOKLET_TITLE,
     ADMIN_BOOKLET_VERSIONS,
     ADMIN_EMAMI_CHEMISTRY_FILE,
+    CHOOSING_COLLECTION_QUANTITY,
+    WAITING_COLLECTION_QUANTITY_CUSTOM,
+    ADMIN_PDF_COLLECTION_META,
+    ADMIN_PDF_COLLECTION_FILE,
     CHOOSING_KONKUR_TYPE,
     CHOOSING_KONKUR_YEAR,
     CHOOSING_KONKUR_SESSION,
@@ -164,6 +168,8 @@ from database import (
 )
 from prices import (
     CHAPTERS,
+    TEACHERS,
+    GRADES,
     get_jozve_price,
     get_nazari_booklet_price,
     get_binding_options,
@@ -466,7 +472,7 @@ def _calculate_current_cart_prices(cart):
                 "exam_date": exam.get("exam_date"),
             })
 
-        elif item_type == "custom":
+        elif item_type in ("custom", "collection"):
             pages = _positive_count(item.get("pages"))
             print_type = item.get("print_type") or ""
             try:
@@ -476,12 +482,13 @@ def _calculate_current_cart_prices(cart):
             if not pages or color not in ("رنگی", "سیاه‌وسفید") or side not in ("پشت‌ورو", "تک‌رو"):
                 return False, [], f"اطلاعات چاپ فایل «{item.get('file_name') or 'دلخواه'}» معتبر نیست."
             units = math.ceil(pages / 2) if side == "پشت‌ورو" else pages
+            quantity = max(1, _positive_count(item.get("quantity")) or 1)
             new_price = units * get_custom_print_price(color, side)
             binding = item.get("binding") or "بدون صحافی"
             binding_options = dict(get_binding_options(pages))
             if binding not in binding_options:
-                return False, [], f"گزینه صحافی فایل «{item.get('file_name') or 'دلخواه'}» دیگر قابل انتخاب نیست."
-            new_price += binding_options[binding]
+                return False, [], f"گزینه صحافی فایل «{item.get('title') or item.get('file_name') or 'دلخواه'}» دیگر قابل انتخاب نیست."
+            new_price = (new_price + binding_options[binding]) * (quantity if item_type == "collection" else 1)
 
         else:
             return False, [], "نوع یکی از اقلام سبد برای به‌روزرسانی قیمت شناخته‌شده نیست."
@@ -879,7 +886,11 @@ async def start_order_flow(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 def _item_line(item: dict) -> str:
-    if item.get("type") == "custom":
+    if item.get("type") == "collection":
+        title = f"📚 {item.get('title') or item.get('chapter')}"
+        if item.get("binding") and item["binding"] != "بدون صحافی":
+            title += f" ({item['binding']})"
+    elif item.get("type") == "custom":
         title = f"📎 {item.get('file_name')}"
         if item.get("binding") and item["binding"] != "بدون صحافی":
             title += f" ({item['binding']})"
@@ -919,7 +930,7 @@ async def _show_add_more_prompt(update: Update, context: ContextTypes.DEFAULT_TY
 
 async def _finish_item(update: Update, context: ContextTypes.DEFAULT_TYPE):
     order = context.user_data.pop("order")
-    if order.get("type") in ("exam", "jozve", "nazari", "custom"):
+    if order.get("type") in ("exam", "jozve", "nazari", "custom", "collection"):
         order["_analytics_session_id"] = context.user_data.get("analytics_session_id")
     cart = context.user_data.setdefault("cart", [])
     cart.append(order)
@@ -1272,6 +1283,40 @@ async def choose_chapter(update: Update, context: ContextTypes.DEFAULT_TYPE):
             reply_markup=grade_keyboard()
         )
         return CHOOSING_GRADE
+
+    collection_match = re.fullmatch(r".+\\[PDF#(\\d+)\\]", text or "")
+    if collection_match:
+        from database import get_pdf_collection
+        collection = get_pdf_collection(int(collection_match.group(1)))
+        if (
+            not collection
+            or collection.get("teacher") != teacher
+            or collection.get("grade") != grade
+        ):
+            await update.message.reply_text(
+                "این مجموعه دیگر در دسترس نیست.",
+                reply_markup=chapter_keyboard(grade, teacher),
+            )
+            return CHOOSING_CHAPTER
+        sent = await _safe_send_document(
+            context.bot,
+            chat_id=update.effective_chat.id,
+            document=collection["file_id"],
+            caption=(
+                f"📄 {collection['title']}\\n"
+                f"👨‍🏫 استاد: {collection['teacher']} | پایه: {collection['grade']}\\n"
+                f"📚 {collection['chapter']} | {collection['pages']} صفحه"
+            ),
+            reply_markup=InlineKeyboardMarkup([[
+                InlineKeyboardButton(
+                    "🖨 سفارش چاپ این مجموعه",
+                    callback_data=f"print_collection:{collection['id']}",
+                )
+            ]]),
+        )
+        if not sent:
+            await update.message.reply_text(FILE_SEND_FAILED_MESSAGE)
+        return CHOOSING_CHAPTER
 
     if text == EMAMI_CHEMISTRY_COLLECTION_BUTTON:
         if teacher != "امامی" or grade != "دوازدهم":
@@ -1817,6 +1862,214 @@ async def start_emami_chemistry_print(update: Update, context: ContextTypes.DEFA
         reply_markup=exam_quantity_keyboard(),
     )
     return CHOOSING_EXAM_QUANTITY
+
+
+async def start_pdf_collection_print(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    if query is None:
+        return ConversationHandler.END
+    try:
+        collection_id = int((query.data or "").split(":", 1)[1])
+    except (IndexError, TypeError, ValueError):
+        await query.answer("درخواست معتبر نیست.", show_alert=True)
+        return CHOOSING_CHAPTER
+
+    from database import get_pdf_collection
+    collection = get_pdf_collection(collection_id)
+    if not collection:
+        await query.answer("این مجموعه دیگر در دسترس نیست.", show_alert=True)
+        return CHOOSING_CHAPTER
+
+    context.user_data["collection_print"] = collection
+    await query.answer()
+    await query.message.reply_text(
+        f"🖨 سفارش چاپ: {collection['title']}\\n"
+        f"📄 تعداد صفحات: {collection['pages']}\\n\\n"
+        "تعداد نسخه را انتخاب کنید:",
+        reply_markup=exam_quantity_keyboard(),
+    )
+    return CHOOSING_COLLECTION_QUANTITY
+
+
+def _begin_collection_print_order(update, context, quantity):
+    collection = context.user_data.get("collection_print")
+    if not isinstance(collection, dict):
+        return None
+    context.user_data["order"] = {
+        "type": "collection",
+        "teacher": collection["teacher"],
+        "grade": collection["grade"],
+        "chapter": collection["chapter"],
+        "subject": collection.get("subject"),
+        "title": collection["title"],
+        "file_name": collection["title"] + ".pdf",
+        "file_id": collection["file_id"],
+        "collection_id": collection["id"],
+        "pages": int(collection["pages"]),
+        "quantity": int(quantity),
+        "binding": "بدون صحافی",
+    }
+    context.user_data.pop("collection_print", None)
+    return True
+
+
+async def choose_collection_quantity(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    restart_state = await _handle_restart(update, context)
+    if restart_state is not None:
+        return restart_state
+    text = update.message.text
+    collection = context.user_data.get("collection_print")
+    if not isinstance(collection, dict):
+        await update.message.reply_text("لطفاً مجموعه را دوباره از بخش جزوه‌ها انتخاب کنید.")
+        return ORDER_ENTRY
+    if text == BACK_BUTTON:
+        await update.message.reply_text(
+            "فصل را انتخاب کنید:",
+            reply_markup=chapter_keyboard(collection["grade"], collection["teacher"]),
+        )
+        context.user_data.pop("collection_print", None)
+        return CHOOSING_CHAPTER
+    if text == CUSTOM_QUANTITY_BUTTON:
+        await update.message.reply_text(
+            "تعداد نسخه را به‌صورت عدد (۱ تا ۵۰۰) بفرستید:",
+            reply_markup=restart_keyboard(),
+        )
+        return WAITING_COLLECTION_QUANTITY_CUSTOM
+    quantity = quantity_from_label(text)
+    if quantity is None:
+        await update.message.reply_text(
+            "لطفاً تعداد نسخه را از گزینه‌های زیر انتخاب کنید.",
+            reply_markup=exam_quantity_keyboard(),
+        )
+        return CHOOSING_COLLECTION_QUANTITY
+    _begin_collection_print_order(update, context, quantity)
+    await update.message.reply_text(
+        "نوع چاپ را انتخاب کنید:",
+        reply_markup=file_option_keyboard(),
+    )
+    return CHOOSING_FILE_OPTION
+
+
+async def receive_collection_quantity_custom(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    restart_state = await _handle_restart(update, context)
+    if restart_state is not None:
+        return restart_state
+    text = (update.message.text or "").strip()
+    if text == BACK_BUTTON:
+        await update.message.reply_text(
+            "تعداد نسخه را انتخاب کنید:",
+            reply_markup=exam_quantity_keyboard(),
+        )
+        return CHOOSING_COLLECTION_QUANTITY
+    if not text.isdigit() or not 1 <= int(text) <= 500:
+        await update.message.reply_text(
+            "تعداد نسخه باید عددی بین ۱ تا ۵۰۰ باشد. دوباره بفرستید:",
+            reply_markup=restart_keyboard(),
+        )
+        return WAITING_COLLECTION_QUANTITY_CUSTOM
+    if not _begin_collection_print_order(update, context, int(text)):
+        await update.message.reply_text("اطلاعات مجموعه منقضی شده است؛ دوباره انتخاب کنید.")
+        return ORDER_ENTRY
+    await update.message.reply_text(
+        "نوع چاپ را انتخاب کنید:",
+        reply_markup=file_option_keyboard(),
+    )
+    return CHOOSING_FILE_OPTION
+
+
+async def cmd_start_pdf_collection_upload(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not await _require_admin(update):
+        return ConversationHandler.END
+    await update.message.reply_text(
+        "مشخصات مجموعه را در یک خط و با | جدا کنید:\\n"
+        "استاد | پایه | فصل | درس | عنوان مجموعه\\n\\n"
+        "مثال:\\nامامی | دوازدهم | فصل ۱ | شیمی | مجموع امتحانات شیمی فصل اول پایه دوازدهم\\n\\n"
+        "سپس فایل PDF را ارسال کنید. برای لغو /cancel را بفرستید."
+    )
+    return ADMIN_PDF_COLLECTION_META
+
+
+async def admin_receive_pdf_collection_meta(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not await _require_admin(update):
+        return ConversationHandler.END
+    if (update.message.text or "").strip() == "/cancel":
+        return await admin_cancel_pdf_collection_upload(update, context)
+    parts = [part.strip() for part in (update.message.text or "").split("|", 4)]
+    if len(parts) != 5:
+        await update.message.reply_text(
+            "فرمت درست نیست. پنج بخش را با | جدا کنید: استاد | پایه | فصل | درس | عنوان"
+        )
+        return ADMIN_PDF_COLLECTION_META
+    teacher, grade, chapter, subject, title = parts
+    if (
+        teacher not in TEACHERS
+        or grade not in GRADES
+        or chapter not in chapters_for_teacher_grade(teacher, grade)
+        or not title
+    ):
+        await update.message.reply_text(
+            "استاد، پایه یا فصل معتبر نیست؛ عنوان هم نباید خالی باشد. دوباره مشخصات را بفرستید."
+        )
+        return ADMIN_PDF_COLLECTION_META
+    context.user_data["pending_pdf_collection"] = {
+        "teacher": teacher,
+        "grade": grade,
+        "chapter": chapter,
+        "subject": None if subject in ("-", "ندارد") else subject,
+        "title": title,
+    }
+    await update.message.reply_text("حالا فایل PDF همین مجموعه را ارسال کنید.")
+    return ADMIN_PDF_COLLECTION_FILE
+
+
+async def admin_receive_pdf_collection_file(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not await _require_admin(update):
+        return ConversationHandler.END
+    if (getattr(update.message, "text", None) or "").strip() == "/cancel":
+        return await admin_cancel_pdf_collection_upload(update, context)
+    document = getattr(update.message, "document", None)
+    if document is None or not (document.file_name or "").lower().endswith(".pdf"):
+        await update.message.reply_text("فقط فایل PDF معتبر ارسال کنید.")
+        return ADMIN_PDF_COLLECTION_FILE
+    if document.file_size and document.file_size > MAX_FILE_SIZE_BYTES:
+        await update.message.reply_text(
+            f"حجم فایل بیش از حد مجاز است؛ حداکثر {MAX_FILE_SIZE_MB} مگابایت."
+        )
+        return ADMIN_PDF_COLLECTION_FILE
+    file_name = os.path.basename((document.file_name or "collection.pdf").replace("\\\\", "/")) or "collection.pdf"
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        local_path = os.path.join(tmp_dir, file_name)
+        if not await _safe_download(context.bot, document.file_id, local_path):
+            await update.message.reply_text(FILE_DOWNLOAD_FAILED_MESSAGE)
+            return ADMIN_PDF_COLLECTION_FILE
+        try:
+            pages = count_pages(local_path, file_name)
+        except PageCountError as exc:
+            await update.message.reply_text(str(exc))
+            return ADMIN_PDF_COLLECTION_FILE
+    metadata = context.user_data.get("pending_pdf_collection")
+    if not isinstance(metadata, dict):
+        await update.message.reply_text("مشخصات مجموعه پیدا نشد؛ دوباره دستور /collection_upload را اجرا کنید.")
+        return ConversationHandler.END
+    from database import save_pdf_collection
+    collection_id = save_pdf_collection(
+        **metadata,
+        file_id=document.file_id,
+        pages=pages,
+        uploaded_by=update.effective_user.id if update.effective_user else None,
+    )
+    context.user_data.pop("pending_pdf_collection", None)
+    await update.message.reply_text(
+        f"✅ مجموعه PDF ثبت شد.\\nشناسه: {collection_id}\\n"
+        f"عنوان: {metadata['title']}\\nتعداد صفحات: {pages}"
+    )
+    return ConversationHandler.END
+
+
+async def admin_cancel_pdf_collection_upload(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    context.user_data.pop("pending_pdf_collection", None)
+    await update.message.reply_text("ثبت مجموعه PDF لغو شد.")
+    return ConversationHandler.END
 
 
 async def cmd_start_emami_chemistry_upload(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -2857,6 +3110,14 @@ async def choose_file_option(update: Update, context: ContextTypes.DEFAULT_TYPE)
     text = update.message.text
 
     if text == BACK_BUTTON:
+        current_order = _get_user_dict(context, "order")
+        if current_order and current_order.get("type") == "collection":
+            collection = context.user_data.get("collection_print")
+            await update.message.reply_text(
+                "تعداد نسخه را انتخاب کنید:",
+                reply_markup=exam_quantity_keyboard(),
+            )
+            return CHOOSING_COLLECTION_QUANTITY
         await update.message.reply_text(
             "📎 لطفاً فایل جزوه‌ی خودت رو دوباره ارسال کن:",
             reply_markup=restart_keyboard()
@@ -2882,7 +3143,8 @@ async def choose_file_option(update: Update, context: ContextTypes.DEFAULT_TYPE)
     else:
         units = pages
 
-    price = units * per_unit_price
+    quantity = max(1, _positive_count(order.get("quantity")) or 1)
+    price = units * per_unit_price * (quantity if order.get("type") == "collection" else 1)
 
     order["print_type"] = f"{color} - {side}"
     order["price"] = price
@@ -2925,7 +3187,8 @@ async def choose_binding(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     binding_name, binding_price = result
     order["binding"] = binding_name
-    order["price"] = order.get("price", 0) + binding_price
+    quantity = max(1, _positive_count(order.get("quantity")) or 1)
+    order["price"] = order.get("price", 0) + binding_price * (quantity if order.get("type") == "collection" else 1)
 
     return await _finish_item(update, context)
 
@@ -3539,12 +3802,15 @@ async def receive_receipt(update: Update, context: ContextTypes.DEFAULT_TYPE):
     _record_checkout_cart_events(user.id, context.user_data, "receipt_submitted")
 
     for item in cart:
-        if item.get("type") == "custom" and item.get("file_id"):
+        if item.get("type") in ("custom", "collection") and item.get("file_id"):
             await _safe_send_document(
                 context.bot,
                 chat_id=GROUP_ID,
                 document=item["file_id"],
-                caption=f"📎 فایل جزوه دلخواه ({item.get('file_name')}) — سفارش {order_id}",
+                caption=(
+                    f"📎 {'مجموعه PDF' if item.get('type') == 'collection' else 'فایل جزوه دلخواه'} "
+                    f"({item.get('title') or item.get('file_name')}) — سفارش {order_id}"
+                ),
             )
 
     delivered = await _safe_reply_text(update, f"{RECEIPT_SENT_TO_USER}\n📌 شماره سفارش شما: #{order_id}", main_keyboard())
