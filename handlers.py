@@ -387,7 +387,7 @@ def _record_checkout_cart_events(user_id, user_data, event_type, cycle=None):
             item["_analytics_session_id"] = base_session
         item_type = item.get("type")
         section = ("exam" if item_type == "exam" else
-                   "booklet" if item_type in ("jozve", "nazari") else
+                   "booklet" if item_type in ("jozve", "nazari", "collection") else
                    "custom" if item_type == "custom" else "other")
         try:
             inserted += bool(record_analytics_event(
@@ -399,8 +399,8 @@ def _record_checkout_cart_events(user_id, user_data, event_type, cycle=None):
                 provider=item.get("provider"),
                 grade=item.get("grade"),
                 subject=item.get("subject"),
-                item_key=item.get("exam_date") or item.get("chapter") or item.get("file_name"),
-                item_id=item.get("exam_id"),
+                item_key=item.get("exam_date") or item.get("title") or item.get("chapter") or item.get("file_name"),
+                item_id=item.get("collection_id") or item.get("exam_id"),
                 item_index=index,
                 amount=item.get("price") or 0,
             ))
