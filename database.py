@@ -479,7 +479,7 @@ def _analytics_section_for_item(item):
     item_type = item.get("type")
     if item_type == "exam":
         return "exam"
-    if item_type in ("jozve", "nazari"):
+    if item_type in ("jozve", "nazari", "collection"):
         return "booklet"
     if item_type == "custom":
         return "custom"
