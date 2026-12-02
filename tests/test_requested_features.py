@@ -225,7 +225,7 @@ class RequestedFeatureTests(unittest.TestCase):
             }],
             delivery="تحویل حضوری", address=None, phone="09120000000", price=1000,
         )
-        item = database.get_order_items(order_id)[0]
+        item = database.get_orders_by_user(123)[0]["items"][0]
         self.assertEqual(item["item_type"], "collection")
         self.assertEqual(item["collection_id"], collection_id)
         self.assertEqual(item["source_file_id"], "telegram-pdf-id")
