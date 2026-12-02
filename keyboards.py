@@ -136,17 +136,22 @@ def chapters_for_teacher_grade(teacher: str = None, grade: str = None):
     return chapters
 
 
+def pdf_collection_button_label(collection: dict) -> str:
+    """Stable visible label for an admin-managed PDF collection."""
+    return f"📚 {collection['title']} [PDF#{int(collection['id'])}]"
+
+
 def chapter_keyboard(grade: str, teacher: str = None):
     from prices import is_chapter_available
 
+    collections_by_chapter = {}
+    if teacher:
+        from database import get_pdf_collections_for_teacher_grade
+        for collection in get_pdf_collections_for_teacher_grade(teacher, grade):
+            collections_by_chapter.setdefault(collection["chapter"], []).append(collection)
+
     keyboard = []
     for chapter in chapters_for_teacher_grade(teacher, grade):
-        if (
-            teacher == "امامی" and grade == "دوازدهم"
-            and chapter == "فصل ۴"
-        ):
-            # این مجموعه یک مسیر مستقل است و زیرمجموعه فصل اول نیست.
-            keyboard.append([EMAMI_CHEMISTRY_COLLECTION_BUTTON])
         note = ""
         if teacher == "امامی" and grade == "دهم" and chapter == "فصل ۳":
             note = " (مخصوص سال دوازدهم)"
@@ -155,6 +160,9 @@ def chapter_keyboard(grade: str, teacher: str = None):
             keyboard.append([f"🔒 {chapter} {grade} (به‌زودی)"])
         else:
             keyboard.append([f"📄 {chapter} {grade}{note}"])
+
+        for collection in collections_by_chapter.get(chapter, []):
+            keyboard.append([pdf_collection_button_label(collection)])
 
     keyboard += _nav_rows()
     return ReplyKeyboardMarkup(keyboard, resize_keyboard=True)
