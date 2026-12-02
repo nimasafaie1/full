@@ -516,8 +516,8 @@ def record_order_analytics(telegram_id, order_id, total_amount, items):
             teacher = item.get("teacher")
             provider = item.get("provider") or (teacher if section == "exam" else None)
             subject = item.get("subject")
-            item_key = item.get("exam_date") or item.get("chapter") or item.get("file_name")
-            item_id = item.get("exam_id")
+            item_key = item.get("exam_date") or item.get("title") or item.get("chapter") or item.get("file_name")
+            item_id = item.get("collection_id") or item.get("exam_id")
             cursor.execute("""
                 INSERT OR IGNORE INTO analytics_events (
                     telegram_id, session_id, event_type, section, teacher, provider,
