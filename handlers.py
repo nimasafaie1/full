@@ -1284,7 +1284,7 @@ async def choose_chapter(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return CHOOSING_GRADE
 
-    collection_match = re.fullmatch(r".+\\[PDF#(\\d+)\\]", text or "")
+    collection_match = re.fullmatch(r".+\[PDF#(\d+)\]", text or "")
     if collection_match:
         from database import get_pdf_collection
         collection = get_pdf_collection(int(collection_match.group(1)))
@@ -1303,8 +1303,8 @@ async def choose_chapter(update: Update, context: ContextTypes.DEFAULT_TYPE):
             chat_id=update.effective_chat.id,
             document=collection["file_id"],
             caption=(
-                f"📄 {collection['title']}\\n"
-                f"👨‍🏫 استاد: {collection['teacher']} | پایه: {collection['grade']}\\n"
+                f"📄 {collection['title']}\n"
+                f"👨‍🏫 استاد: {collection['teacher']} | پایه: {collection['grade']}\n"
                 f"📚 {collection['chapter']} | {collection['pages']} صفحه"
             ),
             reply_markup=InlineKeyboardMarkup([[
@@ -1817,51 +1817,8 @@ def _exam_back_target_before_date(browse: dict):
 
 
 async def start_emami_chemistry_print(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Start the existing exam print-order path from the collection's inline button."""
-    query = update.callback_query
-    if query is None:
-        return ConversationHandler.END
-    try:
-        collection_id = int((query.data or "").split(":", 1)[1])
-    except (IndexError, TypeError, ValueError):
-        await query.answer("درخواست معتبر نیست.", show_alert=True)
-        return CHOOSING_CHAPTER
-
-    from database import get_emami_chemistry_collection
-    collection = get_emami_chemistry_collection()
-    if not collection or collection_id != int(collection["id"]):
-        await query.answer("این فایل دیگر در دسترس نیست.", show_alert=True)
-        return CHOOSING_CHAPTER
-
-    exam = {
-        "id": collection["id"],
-        "provider": "مجموعه سوالات نهایی",
-        "subject": "شیمی",
-        "grade": "دوازدهم",
-        "exam_date": "فصل اول",
-        "question_file_id": collection["file_id"],
-        "question_pages": collection["pages"],
-        "answer_file_id": None,
-        "answer_pages": None,
-    }
-    context.user_data["exam_browse"] = {
-        "provider": exam["provider"],
-        "subject": exam["subject"],
-        "grade": exam["grade"],
-        "exam": exam,
-        "answer_include": False,
-    }
-    await query.answer()
-    units = math.ceil(int(collection["pages"]) / 2)
-    per_copy = get_exam_print_price_per_page("پشت‌ورو") * units
-    await query.message.reply_text(
-        "🖨 سفارش چاپ مجموعه سوالات شیمی\n"
-        f"📄 تعداد صفحات: {collection['pages']}\n"
-        f"💰 هزینه هر نسخه (سیاه‌وسفید، پشت‌ورو): {format_price(per_copy)}\n\n"
-        "تعداد نسخه را انتخاب کنید:",
-        reply_markup=exam_quantity_keyboard(),
-    )
-    return CHOOSING_EXAM_QUANTITY
+    """Backward-compatible callback handler for old messages."""
+    return await start_pdf_collection_print(update, context)
 
 
 async def start_pdf_collection_print(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1883,8 +1840,8 @@ async def start_pdf_collection_print(update: Update, context: ContextTypes.DEFAU
     context.user_data["collection_print"] = collection
     await query.answer()
     await query.message.reply_text(
-        f"🖨 سفارش چاپ: {collection['title']}\\n"
-        f"📄 تعداد صفحات: {collection['pages']}\\n\\n"
+        f"🖨 سفارش چاپ: {collection['title']}\n"
+        f"📄 تعداد صفحات: {collection['pages']}\n\n"
         "تعداد نسخه را انتخاب کنید:",
         reply_markup=exam_quantity_keyboard(),
     )
@@ -1981,9 +1938,9 @@ async def cmd_start_pdf_collection_upload(update: Update, context: ContextTypes.
     if not await _require_admin(update):
         return ConversationHandler.END
     await update.message.reply_text(
-        "مشخصات مجموعه را در یک خط و با | جدا کنید:\\n"
-        "استاد | پایه | فصل | درس | عنوان مجموعه\\n\\n"
-        "مثال:\\nامامی | دوازدهم | فصل ۱ | شیمی | مجموع امتحانات شیمی فصل اول پایه دوازدهم\\n\\n"
+        "مشخصات مجموعه را در یک خط و با | جدا کنید:\n"
+        "استاد | پایه | فصل | درس | عنوان مجموعه\n\n"
+        "مثال:\nامامی | دوازدهم | فصل ۱ | شیمی | مجموع امتحانات شیمی فصل اول پایه دوازدهم\n\n"
         "سپس فایل PDF را ارسال کنید. برای لغو /cancel را بفرستید."
     )
     return ADMIN_PDF_COLLECTION_META
@@ -2036,7 +1993,7 @@ async def admin_receive_pdf_collection_file(update: Update, context: ContextType
             f"حجم فایل بیش از حد مجاز است؛ حداکثر {MAX_FILE_SIZE_MB} مگابایت."
         )
         return ADMIN_PDF_COLLECTION_FILE
-    file_name = os.path.basename((document.file_name or "collection.pdf").replace("\\\\", "/")) or "collection.pdf"
+    file_name = os.path.basename((document.file_name or "collection.pdf").replace(chr(92), "/")) or "collection.pdf"
     with tempfile.TemporaryDirectory() as tmp_dir:
         local_path = os.path.join(tmp_dir, file_name)
         if not await _safe_download(context.bot, document.file_id, local_path):
@@ -2060,8 +2017,8 @@ async def admin_receive_pdf_collection_file(update: Update, context: ContextType
     )
     context.user_data.pop("pending_pdf_collection", None)
     await update.message.reply_text(
-        f"✅ مجموعه PDF ثبت شد.\\nشناسه: {collection_id}\\n"
-        f"عنوان: {metadata['title']}\\nتعداد صفحات: {pages}"
+        f"✅ مجموعه PDF ثبت شد.\nشناسه: {collection_id}\n"
+        f"عنوان: {metadata['title']}\nتعداد صفحات: {pages}"
     )
     return ConversationHandler.END
 
@@ -3112,7 +3069,16 @@ async def choose_file_option(update: Update, context: ContextTypes.DEFAULT_TYPE)
     if text == BACK_BUTTON:
         current_order = _get_user_dict(context, "order")
         if current_order and current_order.get("type") == "collection":
-            collection = context.user_data.get("collection_print")
+            context.user_data["collection_print"] = {
+                "id": current_order.get("collection_id"),
+                "teacher": current_order.get("teacher"),
+                "grade": current_order.get("grade"),
+                "chapter": current_order.get("chapter"),
+                "subject": current_order.get("subject"),
+                "title": current_order.get("title"),
+                "file_id": current_order.get("file_id"),
+                "pages": current_order.get("pages"),
+            }
             await update.message.reply_text(
                 "تعداد نسخه را انتخاب کنید:",
                 reply_markup=exam_quantity_keyboard(),
