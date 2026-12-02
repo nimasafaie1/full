@@ -83,6 +83,10 @@ from states import (
     ADMIN_BOOKLET_TITLE,
     ADMIN_BOOKLET_VERSIONS,
     ADMIN_EMAMI_CHEMISTRY_FILE,
+    CHOOSING_COLLECTION_QUANTITY,
+    WAITING_COLLECTION_QUANTITY_CUSTOM,
+    ADMIN_PDF_COLLECTION_META,
+    ADMIN_PDF_COLLECTION_FILE,
     CHOOSING_KONKUR_TYPE,
     CHOOSING_KONKUR_YEAR,
     CHOOSING_KONKUR_SESSION,
@@ -172,6 +176,13 @@ from handlers import (
     cmd_start_emami_chemistry_upload,
     admin_receive_emami_chemistry_file,
     admin_cancel_emami_chemistry_upload,
+    start_pdf_collection_print,
+    choose_collection_quantity,
+    receive_collection_quantity_custom,
+    cmd_start_pdf_collection_upload,
+    admin_receive_pdf_collection_meta,
+    admin_receive_pdf_collection_file,
+    admin_cancel_pdf_collection_upload,
 )
 from jobs import (
     daily_backup,
@@ -336,6 +347,7 @@ order_conv = ConversationHandler(
         CHOOSING_GRADE: [MessageHandler(filters.TEXT & ~filters.COMMAND, choose_grade)],
         CHOOSING_CHAPTER: [
             CallbackQueryHandler(start_emami_chemistry_print, pattern=r"^print_emami_chemistry:\d+$"),
+            CallbackQueryHandler(start_pdf_collection_print, pattern=r"^print_collection:\d+$"),
             MessageHandler(filters.TEXT & ~filters.COMMAND, choose_chapter),
         ],
         CHOOSING_COLOR: [MessageHandler(filters.TEXT & ~filters.COMMAND, choose_color)],
@@ -347,6 +359,8 @@ order_conv = ConversationHandler(
         WAITING_FILE: [MessageHandler(filters.ALL & ~filters.COMMAND, receive_file)],
         CHOOSING_FILE_OPTION: [MessageHandler(filters.TEXT & ~filters.COMMAND, choose_file_option)],
         CHOOSING_BINDING: [MessageHandler(filters.TEXT & ~filters.COMMAND, choose_binding)],
+        CHOOSING_COLLECTION_QUANTITY: [MessageHandler(filters.TEXT & ~filters.COMMAND, choose_collection_quantity)],
+        WAITING_COLLECTION_QUANTITY_CUSTOM: [MessageHandler(filters.TEXT & ~filters.COMMAND, receive_collection_quantity_custom)],
 
         CHOOSING_EXAM_PROVIDER: [MessageHandler(filters.TEXT & ~filters.COMMAND, choose_exam_provider)],
         CHOOSING_EXAM_SUBJECT: [MessageHandler(filters.TEXT & ~filters.COMMAND, choose_exam_subject)],
@@ -521,6 +535,29 @@ emami_collection_conv = ConversationHandler(
 )
 app.add_handler(emami_collection_conv)
 
+# ثبت مجموعه‌های PDF مستقل و چندگانه؛ جدا از /booklet و فایل دلخواه مشتری.
+pdf_collection_conv = ConversationHandler(
+    entry_points=[
+        CommandHandler(
+            "collection_upload",
+            cmd_start_pdf_collection_upload,
+            filters=filters.Chat(chat_id=GROUP_ID),
+        )
+    ],
+    states={
+        ADMIN_PDF_COLLECTION_META: [
+            MessageHandler(filters.TEXT & ~filters.COMMAND, admin_receive_pdf_collection_meta)
+        ],
+        ADMIN_PDF_COLLECTION_FILE: [
+            MessageHandler(filters.ALL & ~filters.COMMAND, admin_receive_pdf_collection_file)
+        ],
+    },
+    fallbacks=[CommandHandler("cancel", admin_cancel_pdf_collection_upload)],
+    name="pdf_collection_conv",
+    persistent=HAS_PERSISTENCE,
+)
+app.add_handler(pdf_collection_conv)
+
 # آخرین لایه‌ی محافظ: متن خصوصی‌ای که هیچ مکالمه‌ای آن را مصرف نکرده،
 # پاسخ راهنما می‌گیرد؛ این هندلر پیام‌های معتبر و دستورات را نمی‌رباید.
 app.add_handler(
@@ -647,6 +684,7 @@ def _collect_allowed_states() -> dict:
         "admin_exam_conv": set(admin_exam_conv.states.keys()),
         "admin_booklet_conv": set(admin_booklet_conv.states.keys()),
         "emami_collection_conv": set(emami_collection_conv.states.keys()),
+        "pdf_collection_conv": set(pdf_collection_conv.states.keys()),
     }
 
 
