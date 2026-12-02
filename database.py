@@ -246,6 +246,8 @@ def create_tables():
     _add_column_if_missing(cursor, "order_items", "subject", "TEXT")
     _add_column_if_missing(cursor, "order_items", "exam_id", "TEXT")
     _add_column_if_missing(cursor, "order_items", "analytics_session_id", "TEXT")
+    _add_column_if_missing(cursor, "order_items", "source_file_id", "TEXT")
+    _add_column_if_missing(cursor, "order_items", "collection_id", "INTEGER")
 
     cursor.execute("""
     CREATE TABLE IF NOT EXISTS import_progress (
@@ -319,6 +321,42 @@ def create_tables():
         uploaded_by INTEGER,
         updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
     )
+    """)
+
+    # Multi-record PDF collections are separate from ordinary booklets and customer-uploaded files.
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS booklet_pdf_collections (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        teacher TEXT NOT NULL,
+        grade TEXT NOT NULL,
+        chapter TEXT NOT NULL,
+        subject TEXT,
+        title TEXT NOT NULL,
+        file_id TEXT NOT NULL,
+        pages INTEGER NOT NULL CHECK (pages > 0),
+        uploaded_by INTEGER,
+        active INTEGER NOT NULL DEFAULT 1,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    )
+    """)
+    cursor.execute("""
+    CREATE INDEX IF NOT EXISTS idx_booklet_pdf_collections_lookup
+    ON booklet_pdf_collections(teacher, grade, chapter, active)
+    """)
+    cursor.execute("""
+        INSERT INTO booklet_pdf_collections
+            (teacher, grade, chapter, subject, title, file_id, pages, uploaded_by, active)
+        SELECT 'امامی', 'دوازدهم', 'فصل ۱', 'شیمی',
+               'مجموع امتحانات شیمی فصل اول پایه دوازدهم',
+               legacy.file_id, legacy.pages, legacy.uploaded_by, 1
+        FROM emami_chemistry_collection AS legacy
+        WHERE legacy.id = 1
+          AND NOT EXISTS (
+              SELECT 1 FROM booklet_pdf_collections
+              WHERE teacher = 'امامی' AND grade = 'دوازدهم'
+                AND chapter = 'فصل ۱'
+                AND title = 'مجموع امتحانات شیمی فصل اول پایه دوازدهم'
+          )
     """)
 
     # Durable one-time reminder claim keyed by user and monotonically increasing checkout cycle.
@@ -441,7 +479,7 @@ def _analytics_section_for_item(item):
     item_type = item.get("type")
     if item_type == "exam":
         return "exam"
-    if item_type in ("jozve", "nazari"):
+    if item_type in ("jozve", "nazari", "collection"):
         return "booklet"
     if item_type == "custom":
         return "custom"
@@ -478,8 +516,8 @@ def record_order_analytics(telegram_id, order_id, total_amount, items):
             teacher = item.get("teacher")
             provider = item.get("provider") or (teacher if section == "exam" else None)
             subject = item.get("subject")
-            item_key = item.get("exam_date") or item.get("chapter") or item.get("file_name")
-            item_id = item.get("exam_id")
+            item_key = item.get("exam_date") or item.get("title") or item.get("chapter") or item.get("file_name")
+            item_id = item.get("collection_id") or item.get("exam_id")
             cursor.execute("""
                 INSERT OR IGNORE INTO analytics_events (
                     telegram_id, session_id, event_type, section, teacher, provider,
@@ -900,8 +938,9 @@ def save_order_with_items(user_id, items, delivery, address, phone, price,
             cursor.execute("""
                 INSERT INTO order_items
                 (order_id, teacher, grade, chapter, print_type, price, pages, file_name,
-                 binding, quantity, item_type, provider, subject, exam_id, analytics_session_id)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 binding, quantity, item_type, provider, subject, exam_id, analytics_session_id,
+                 source_file_id, collection_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (
                 order_id,
                 item.get("teacher"),
@@ -918,6 +957,8 @@ def save_order_with_items(user_id, items, delivery, address, phone, price,
                 item.get("subject"),
                 str(item.get("exam_id")) if item.get("exam_id") is not None else None,
                 item.get("_analytics_session_id"),
+                item.get("file_id") if item.get("type") == "collection" else None,
+                item.get("collection_id"),
             ))
 
         conn.commit()
@@ -1230,36 +1271,85 @@ def release_checkout_reminder(telegram_id: int, cycle: int) -> None:
         conn.close()
 
 
-def save_emami_chemistry_collection(file_id, pages, uploaded_by=None):
-    """Replace the single approved Emami grade-12 chemistry collection PDF."""
-    if not file_id or not isinstance(pages, int) or pages <= 0:
-        raise ValueError("A valid Telegram file_id and positive page count are required.")
+def save_pdf_collection(teacher, grade, chapter, subject, title, file_id, pages, uploaded_by=None):
+    """Create a new immutable PDF collection version; deactivate prior versions of the same title."""
+    values = (teacher, grade, chapter, subject, title, file_id, pages)
+    if not all(isinstance(value, str) and value.strip() for value in (teacher, grade, chapter, title, file_id)):
+        raise ValueError("Collection metadata and Telegram file_id are required.")
+    if not isinstance(pages, int) or pages <= 0:
+        raise ValueError("A positive page count is required.")
     conn = connect()
     try:
+        conn.execute("BEGIN IMMEDIATE")
         conn.execute("""
-            INSERT INTO emami_chemistry_collection
-                (id, file_id, pages, uploaded_by, updated_at)
-            VALUES (1, ?, ?, ?, CURRENT_TIMESTAMP)
-            ON CONFLICT(id) DO UPDATE SET
-                file_id = excluded.file_id,
-                pages = excluded.pages,
-                uploaded_by = excluded.uploaded_by,
-                updated_at = CURRENT_TIMESTAMP
-        """, (file_id, pages, uploaded_by))
+            UPDATE booklet_pdf_collections SET active = 0
+            WHERE teacher = ? AND grade = ? AND chapter = ? AND title = ? AND active = 1
+        """, (teacher, grade, chapter, title))
+        cursor = conn.execute("""
+            INSERT INTO booklet_pdf_collections
+                (teacher, grade, chapter, subject, title, file_id, pages, uploaded_by, active)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)
+        """, (*values, uploaded_by))
+        collection_id = cursor.lastrowid
         conn.commit()
+        return collection_id
+    except Exception:
+        conn.rollback()
+        raise
     finally:
         conn.close()
-    return 1
+
+
+def get_pdf_collection(collection_id, active_only=True):
+    conn = connect()
+    conn.row_factory = sqlite3.Row
+    try:
+        sql = "SELECT * FROM booklet_pdf_collections WHERE id = ?"
+        if active_only:
+            sql += " AND active = 1"
+        row = conn.execute(sql, (collection_id,)).fetchone()
+        return dict(row) if row else None
+    finally:
+        conn.close()
+
+
+def get_pdf_collections_for_teacher_grade(teacher, grade):
+    conn = connect()
+    conn.row_factory = sqlite3.Row
+    try:
+        rows = conn.execute("""
+            SELECT id, teacher, grade, chapter, subject, title, file_id, pages
+            FROM booklet_pdf_collections
+            WHERE teacher = ? AND grade = ? AND active = 1
+            ORDER BY chapter, id
+        """, (teacher, grade)).fetchall()
+        return [dict(row) for row in rows]
+    finally:
+        conn.close()
+
+
+def save_emami_chemistry_collection(file_id, pages, uploaded_by=None):
+    """Backward-compatible wrapper for the former dedicated upload command."""
+    return save_pdf_collection(
+        teacher="امامی", grade="دوازدهم", chapter="فصل ۱", subject="شیمی",
+        title="مجموع امتحانات شیمی فصل اول پایه دوازدهم",
+        file_id=file_id, pages=pages, uploaded_by=uploaded_by,
+    )
 
 
 def get_emami_chemistry_collection():
     conn = connect()
     conn.row_factory = sqlite3.Row
     try:
-        row = conn.execute(
-            "SELECT id, file_id, pages, uploaded_by, updated_at "
-            "FROM emami_chemistry_collection WHERE id = 1"
-        ).fetchone()
+        row = conn.execute("""
+            SELECT id, file_id, pages, uploaded_by, created_at AS updated_at
+            FROM booklet_pdf_collections
+            WHERE teacher = 'امامی' AND grade = 'دوازدهم'
+              AND chapter = 'فصل ۱'
+              AND title = 'مجموع امتحانات شیمی فصل اول پایه دوازدهم'
+              AND active = 1
+            ORDER BY id DESC LIMIT 1
+        """).fetchone()
         return dict(row) if row else None
     finally:
         conn.close()

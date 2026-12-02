@@ -171,13 +171,78 @@ class RequestedFeatureTests(unittest.TestCase):
         self.assertEqual(button.text, "🖨 پرینت این فایل")
         self.assertEqual(button.callback_data, "channel_print_exam:77")
 
-    def test_emami_chemistry_collection_is_fourth_independent_button(self):
+    def test_pdf_collection_button_is_nested_under_its_matching_chapter(self):
         import keyboards
+        from unittest.mock import patch
 
-        keyboard = keyboards.chapter_keyboard("دوازدهم", "امامی")
-        labels = [row[0] for row in keyboard.keyboard]
-        self.assertEqual(labels[3].text, keyboards.EMAMI_CHEMISTRY_COLLECTION_BUTTON)
-        self.assertNotEqual(labels[3].text, labels[0].text)
+        collection = {
+            "id": 42,
+            "teacher": "امامی",
+            "grade": "دوازدهم",
+            "chapter": "فصل ۱",
+            "title": "مجموع امتحانات شیمی فصل اول",
+        }
+        with patch("database.get_pdf_collections_for_teacher_grade", return_value=[collection]):
+            keyboard = keyboards.chapter_keyboard("دوازدهم", "امامی")
+        labels = [row[0].text for row in keyboard.keyboard]
+        chapter_index = labels.index("📄 فصل ۱ دوازدهم")
+        self.assertEqual(labels[chapter_index + 1], "📚 مجموع امتحانات شیمی فصل اول [PDF#42]")
+        self.assertNotIn(keyboards.EMAMI_CHEMISTRY_COLLECTION_BUTTON, labels)
+
+    def test_pdf_collection_versions_are_kept_but_only_latest_is_active(self):
+        first_id = database.save_pdf_collection(
+            "امامی", "دوازدهم", "فصل ۱", "شیمی", "مجموع شیمی",
+            "file-old", 12, uploaded_by=10,
+        )
+        second_id = database.save_pdf_collection(
+            "امامی", "دوازدهم", "فصل ۱", "شیمی", "مجموع شیمی",
+            "file-new", 14, uploaded_by=11,
+        )
+        self.assertNotEqual(first_id, second_id)
+        self.assertFalse(database.get_pdf_collection(first_id))
+        old_version = database.get_pdf_collection(first_id, active_only=False)
+        new_version = database.get_pdf_collection(second_id)
+        self.assertEqual(old_version["file_id"], "file-old")
+        self.assertEqual(new_version["file_id"], "file-new")
+        self.assertEqual(
+            [row["id"] for row in database.get_pdf_collections_for_teacher_grade("امامی", "دوازدهم")],
+            [second_id],
+        )
+
+    def test_collection_order_persists_its_pdf_reference(self):
+        collection_id = database.save_pdf_collection(
+            "امامی", "دوازدهم", "فصل ۱", "شیمی", "مجموع شیمی",
+            "telegram-pdf-id", 20, uploaded_by=10,
+        )
+        order_id = database.save_order_with_items(
+            user_id=123,
+            items=[{
+                "type": "collection", "teacher": "امامی", "grade": "دوازدهم",
+                "chapter": "فصل ۱", "title": "مجموع شیمی", "file_name": "مجموع شیمی.pdf",
+                "file_id": "telegram-pdf-id", "collection_id": collection_id,
+                "pages": 20, "quantity": 2, "print_type": "سیاه‌وسفید - پشت‌ورو",
+                "binding": "بدون صحافی", "price": 1000,
+            }],
+            delivery="تحویل حضوری", address=None, phone="09120000000", price=1000,
+        )
+        item = database.get_orders_by_user(123)[0]["items"][0]
+        self.assertEqual(item["item_type"], "collection")
+        self.assertEqual(item["collection_id"], collection_id)
+        self.assertEqual(item["source_file_id"], "telegram-pdf-id")
+
+    def test_collection_price_recalculation_includes_quantity_and_binding(self):
+        from unittest.mock import patch
+
+        item = {
+            "type": "collection", "title": "مجموع شیمی", "pages": 10,
+            "quantity": 2, "print_type": "سیاه‌وسفید - پشت‌ورو",
+            "binding": "بدون صحافی", "price": 1,
+        }
+        with patch("handlers.get_custom_print_price", return_value=100), \
+             patch("handlers.get_binding_options", return_value=[("بدون صحافی", 0)]):
+            ok, updates, error = handlers._calculate_current_cart_prices([item])
+        self.assertTrue(ok, error)
+        self.assertEqual(updates[0]["new_price"], 1000)
 
     def test_emami_upload_conversation_is_in_persistence_allowlist(self):
         source = (Path(__file__).resolve().parents[1] / "bot.py").read_text(encoding="utf-8")
@@ -189,6 +254,7 @@ class RequestedFeatureTests(unittest.TestCase):
         returned = next(node for node in ast.walk(function) if isinstance(node, ast.Dict))
         keys = [key.value for key in returned.keys if isinstance(key, ast.Constant)]
         self.assertIn("emami_collection_conv", keys)
+        self.assertIn("pdf_collection_conv", keys)
 
     def test_payment_prompt_timeout_remains_sixty_minutes(self):
         self.assertEqual(handlers.PAYMENT_PROMPT_TIMEOUT_SECONDS, 60 * 60)

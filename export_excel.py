@@ -44,7 +44,9 @@ def build_orders_excel(path="export.xlsx", date_str=None):
                 order_items.binding AS "صحافی",
                 order_items.quantity AS "تعداد نسخه",
                 order_items.price AS "قیمت (تومان)",
-                order_items.pages AS "تعداد صفحات"
+                order_items.pages AS "تعداد صفحات",
+                order_items.item_type AS "نوع آیتم",
+                order_items.collection_id AS "شناسه مجموعه PDF"
             FROM order_items
             {items_clause}
             ORDER BY order_items.order_id DESC, order_items.id ASC
