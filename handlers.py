@@ -1884,6 +1884,11 @@ async def choose_collection_quantity(update: Update, context: ContextTypes.DEFAU
             "فصل را انتخاب کنید:",
             reply_markup=chapter_keyboard(collection["grade"], collection["teacher"]),
         )
+        context.user_data["order"] = {
+            "type": "jozve",
+            "teacher": collection["teacher"],
+            "grade": collection["grade"],
+        }
         context.user_data.pop("collection_print", None)
         return CHOOSING_CHAPTER
     if text == CUSTOM_QUANTITY_BUTTON:
