@@ -145,7 +145,9 @@ def create_tables():
         pages INTEGER,
         file_name TEXT,
         binding TEXT,
-        quantity INTEGER DEFAULT 1
+        quantity INTEGER DEFAULT 1,
+        collection_id INTEGER,
+        source_file_id TEXT
     )
     """)
 
@@ -246,6 +248,8 @@ def create_tables():
     _add_column_if_missing(cursor, "order_items", "subject", "TEXT")
     _add_column_if_missing(cursor, "order_items", "exam_id", "TEXT")
     _add_column_if_missing(cursor, "order_items", "analytics_session_id", "TEXT")
+    _add_column_if_missing(cursor, "order_items", "collection_id", "INTEGER")
+    _add_column_if_missing(cursor, "order_items", "source_file_id", "TEXT")
 
     cursor.execute("""
     CREATE TABLE IF NOT EXISTS import_progress (
@@ -319,6 +323,42 @@ def create_tables():
         uploaded_by INTEGER,
         updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
     )
+    """)
+
+    # Catalog of independently managed, admin-uploaded PDF collections.
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS special_pdf_collections (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        title TEXT NOT NULL,
+        teacher TEXT NOT NULL,
+        subject TEXT NOT NULL,
+        grade TEXT NOT NULL,
+        chapter TEXT NOT NULL,
+        file_id TEXT NOT NULL,
+        pages INTEGER NOT NULL CHECK (pages > 0),
+        uploaded_by INTEGER,
+        active INTEGER NOT NULL DEFAULT 1,
+        legacy_key TEXT UNIQUE,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE(teacher, subject, grade, chapter, title)
+    )
+    """)
+    cursor.execute("""
+    CREATE INDEX IF NOT EXISTS idx_special_pdf_collections_lookup
+    ON special_pdf_collections(teacher, grade, chapter, active)
+    """)
+    # Preserve the existing Emami chemistry collection as a normal catalog entry.
+    cursor.execute("""
+        INSERT OR IGNORE INTO special_pdf_collections
+            (title, teacher, subject, grade, chapter, file_id, pages,
+             uploaded_by, active, legacy_key)
+        SELECT
+            'مجموعه سوالات نهایی شیمی فصل اول پایه دوازدهم',
+            'امامی', 'شیمی', 'دوازدهم', 'فصل ۱',
+            file_id, pages, uploaded_by, 1, 'legacy-emami-chemistry-1'
+        FROM emami_chemistry_collection
+        WHERE id = 1
     """)
 
     # Durable one-time reminder claim keyed by user and monotonically increasing checkout cycle.
@@ -441,7 +481,7 @@ def _analytics_section_for_item(item):
     item_type = item.get("type")
     if item_type == "exam":
         return "exam"
-    if item_type in ("jozve", "nazari"):
+    if item_type in ("jozve", "nazari", "collection"):
         return "booklet"
     if item_type == "custom":
         return "custom"
@@ -900,8 +940,9 @@ def save_order_with_items(user_id, items, delivery, address, phone, price,
             cursor.execute("""
                 INSERT INTO order_items
                 (order_id, teacher, grade, chapter, print_type, price, pages, file_name,
-                 binding, quantity, item_type, provider, subject, exam_id, analytics_session_id)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 binding, quantity, item_type, provider, subject, exam_id, analytics_session_id,
+                 collection_id, source_file_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, (
                 order_id,
                 item.get("teacher"),
@@ -918,6 +959,8 @@ def save_order_with_items(user_id, items, delivery, address, phone, price,
                 item.get("subject"),
                 str(item.get("exam_id")) if item.get("exam_id") is not None else None,
                 item.get("_analytics_session_id"),
+                item.get("collection_id"),
+                item.get("source_file_id") or item.get("file_id"),
             ))
 
         conn.commit()
@@ -2112,3 +2155,90 @@ def save_order(user_id, teacher, grade, chapter, print_type, delivery, address,
     conn.commit()
     conn.close()
     return order_id
+
+
+# ================================================================
+# مجموعه‌های PDF ویژه — مستقل از جزوه‌های عادی و آرشیو آزمون‌ها
+# ================================================================
+
+def save_special_pdf_collection(
+    title, teacher, subject, grade, chapter, file_id, pages, uploaded_by=None,
+    replace_existing=False,
+):
+    title = str(title or "").strip()
+    teacher = str(teacher or "").strip()
+    subject = str(subject or "").strip()
+    grade = str(grade or "").strip()
+    chapter = str(chapter or "").strip()
+    file_id = str(file_id or "").strip()
+    pages = int(pages or 0)
+    if not all((title, teacher, subject, grade, chapter, file_id)) or pages <= 0:
+        raise ValueError("اطلاعات مجموعه PDF کامل و معتبر نیست.")
+
+    conn = connect()
+    try:
+        existing = conn.execute(
+            """SELECT id FROM special_pdf_collections
+               WHERE teacher=? AND subject=? AND grade=? AND chapter=? AND title=?""",
+            (teacher, subject, grade, chapter, title),
+        ).fetchone()
+        if existing and not replace_existing:
+            raise ValueError("مجموعه‌ای با همین مشخصات قبلاً ثبت شده است.")
+        if existing:
+            conn.execute(
+                """UPDATE special_pdf_collections
+                   SET file_id=?, pages=?, uploaded_by=?, active=1,
+                       updated_at=CURRENT_TIMESTAMP
+                   WHERE id=?""",
+                (file_id, pages, uploaded_by, existing[0]),
+            )
+            collection_id = existing[0]
+        else:
+            cursor = conn.execute(
+                """INSERT INTO special_pdf_collections
+                   (title, teacher, subject, grade, chapter, file_id, pages, uploaded_by)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                (title, teacher, subject, grade, chapter, file_id, pages, uploaded_by),
+            )
+            collection_id = cursor.lastrowid
+        conn.commit()
+        return int(collection_id)
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def get_special_pdf_collections(teacher=None, grade=None, chapter=None):
+    clauses = ["active = 1"]
+    params = []
+    for column, value in (("teacher", teacher), ("grade", grade), ("chapter", chapter)):
+        if value is not None:
+            clauses.append(f"{column} = ?")
+            params.append(value)
+    conn = connect()
+    conn.row_factory = sqlite3.Row
+    try:
+        rows = conn.execute(
+            "SELECT * FROM special_pdf_collections WHERE "
+            + " AND ".join(clauses)
+            + " ORDER BY chapter, subject, title, id",
+            params,
+        ).fetchall()
+        return [dict(row) for row in rows]
+    finally:
+        conn.close()
+
+
+def get_special_pdf_collection_by_id(collection_id, include_inactive=True):
+    conn = connect()
+    conn.row_factory = sqlite3.Row
+    try:
+        sql = "SELECT * FROM special_pdf_collections WHERE id = ?"
+        if not include_inactive:
+            sql += " AND active = 1"
+        row = conn.execute(sql, (int(collection_id),)).fetchone()
+        return dict(row) if row else None
+    finally:
+        conn.close()

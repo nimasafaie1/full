@@ -50,6 +50,82 @@ class RequestedFeatureTests(unittest.TestCase):
         self.assertEqual(second["file_id"], "file-id-two")
         self.assertEqual(second["uploaded_by"], 456)
 
+
+    def test_special_pdf_collections_are_independent_and_duplicates_are_rejected(self):
+        first_id = database.save_special_pdf_collection(
+            title="مجموعه اول", teacher="امامی", subject="شیمی",
+            grade="دوازدهم", chapter="فصل ۱", file_id="file-1", pages=12,
+            uploaded_by=123,
+        )
+        second_id = database.save_special_pdf_collection(
+            title="مجموعه دوم", teacher="امامی", subject="شیمی",
+            grade="دوازدهم", chapter="فصل ۱", file_id="file-2", pages=24,
+            uploaded_by=456,
+        )
+        rows = database.get_special_pdf_collections("امامی", "دوازدهم", "فصل ۱")
+        self.assertEqual({row["id"] for row in rows}, {first_id, second_id})
+        self.assertEqual({row["file_id"] for row in rows}, {"file-1", "file-2"})
+        with self.assertRaises(ValueError):
+            database.save_special_pdf_collection(
+                title="مجموعه اول", teacher="امامی", subject="شیمی",
+                grade="دوازدهم", chapter="فصل ۱", file_id="replacement", pages=8,
+            )
+
+    def test_legacy_emami_collection_is_migrated_into_special_catalog(self):
+        database.save_emami_chemistry_collection("legacy-file", 17, uploaded_by=123)
+        database.create_tables()
+        rows = database.get_special_pdf_collections("امامی", "دوازدهم", "فصل ۱")
+        self.assertTrue(any(
+            row["file_id"] == "legacy-file"
+            and row["title"] == "مجموعه سوالات نهایی شیمی فصل اول پایه دوازدهم"
+            for row in rows
+        ))
+
+    def test_collection_order_item_persists_collection_and_source_file_ids(self):
+        collection_id = database.save_special_pdf_collection(
+            title="مجموعه تستی", teacher="امامی", subject="شیمی",
+            grade="دوازدهم", chapter="فصل ۱", file_id="source-file", pages=10,
+        )
+        order_id = database.save_order_with_items(
+            user_id=123, items=[{
+                "type": "collection", "teacher": "امامی", "grade": "دوازدهم",
+                "chapter": "مجموعه تستی", "print_type": "سیاه‌وسفید - پشت‌ورو",
+                "price": 35000, "pages": 10, "file_name": "مجموعه تستی.pdf",
+                "binding": "بدون صحافی", "quantity": 2,
+                "collection_id": collection_id, "source_file_id": "source-file",
+                "subject": "شیمی",
+            }],
+            delivery="تحویل حضوری", address=None, phone="09120000000", price=35000,
+        )
+        conn = database.connect()
+        try:
+            row = conn.execute(
+                "SELECT item_type, collection_id, source_file_id FROM order_items WHERE order_id = ?",
+                (order_id,),
+            ).fetchone()
+        finally:
+            conn.close()
+        self.assertEqual(row[0], "collection")
+        self.assertEqual(row[1], collection_id)
+        self.assertEqual(row[2], "source-file")
+
+    def test_collection_cart_price_recalculation_includes_quantity_and_binding(self):
+        collection_id = database.save_special_pdf_collection(
+            title="مجموعه قیمت", teacher="امامی", subject="شیمی",
+            grade="دوازدهم", chapter="فصل ۱", file_id="price-file", pages=10,
+        )
+        item = {
+            "type": "collection", "collection_id": collection_id,
+            "title": "مجموعه قیمت", "pages": 10, "quantity": 2,
+            "print_type": "سیاه‌وسفید - پشت‌ورو", "binding": "بدون صحافی",
+            "price": 1,
+        }
+        ok, updates, error = handlers._calculate_current_cart_prices([item])
+        self.assertTrue(ok, error)
+        from prices import get_custom_print_price
+        expected = 5 * get_custom_print_price("سیاه‌وسفید", "پشت‌ورو") * 2
+        self.assertEqual(updates[0]["new_price"], expected)
+
     def test_exam_document_unique_id_can_be_matched(self):
         exam_id = database.save_exam(
             provider="قلمچی",
@@ -171,13 +247,20 @@ class RequestedFeatureTests(unittest.TestCase):
         self.assertEqual(button.text, "🖨 پرینت این فایل")
         self.assertEqual(button.callback_data, "channel_print_exam:77")
 
-    def test_emami_chemistry_collection_is_fourth_independent_button(self):
+    def test_special_pdf_collection_is_listed_under_its_matching_chapter(self):
         import keyboards
 
+        database.save_special_pdf_collection(
+            title="مجموعه امتحانات شیمی فصل اول",
+            teacher="امامی", subject="شیمی", grade="دوازدهم",
+            chapter="فصل ۱", file_id="collection-file", pages=18,
+            uploaded_by=123,
+        )
         keyboard = keyboards.chapter_keyboard("دوازدهم", "امامی")
-        labels = [row[0] for row in keyboard.keyboard]
-        self.assertEqual(labels[3].text, keyboards.EMAMI_CHEMISTRY_COLLECTION_BUTTON)
-        self.assertNotEqual(labels[3].text, labels[0].text)
+        labels = [row[0].text for row in keyboard.keyboard]
+        collection_label = "📚 مجموعه امتحانات شیمی فصل اول — شیمی (فصل ۱)"
+        self.assertIn(collection_label, labels)
+        self.assertLess(labels.index(collection_label), labels.index("📄 فصل ۲ دوازدهم"))
 
     def test_emami_upload_conversation_is_in_persistence_allowlist(self):
         source = (Path(__file__).resolve().parents[1] / "bot.py").read_text(encoding="utf-8")

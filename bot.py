@@ -65,6 +65,9 @@ from states import (
     CHOOSING_EXAM_ANSWER_INCLUDE,
     CHOOSING_EXAM_QUANTITY,
     WAITING_EXAM_QUANTITY_CUSTOM,
+    WAITING_COLLECTION_QUANTITY,
+    ADMIN_SPECIAL_COLLECTION_METADATA,
+    ADMIN_SPECIAL_COLLECTION_FILE,
     CHOOSING_EXAM_MAZ_TYPE,
     CHOOSING_EXAM_MAZ_FIELD,
     CHOOSING_EXAM_MAZ_GRADE,
@@ -139,6 +142,12 @@ from handlers import (
     choose_exam_answer_include,
     choose_exam_quantity,
     receive_exam_quantity_custom,
+    start_special_pdf_collection_print,
+    receive_special_collection_quantity,
+    cmd_add_special_pdf_collection,
+    receive_special_collection_metadata,
+    receive_special_collection_file,
+    cancel_special_pdf_collection,
     choose_exam_maz_type,
     choose_exam_maz_field,
     choose_exam_maz_grade,
@@ -336,7 +345,11 @@ order_conv = ConversationHandler(
         CHOOSING_GRADE: [MessageHandler(filters.TEXT & ~filters.COMMAND, choose_grade)],
         CHOOSING_CHAPTER: [
             CallbackQueryHandler(start_emami_chemistry_print, pattern=r"^print_emami_chemistry:\d+$"),
+            CallbackQueryHandler(start_special_pdf_collection_print, pattern=r"^print_collection:\d+$"),
             MessageHandler(filters.TEXT & ~filters.COMMAND, choose_chapter),
+        ],
+        WAITING_COLLECTION_QUANTITY: [
+            MessageHandler(filters.TEXT & ~filters.COMMAND, receive_special_collection_quantity)
         ],
         CHOOSING_COLOR: [MessageHandler(filters.TEXT & ~filters.COMMAND, choose_color)],
         CHOOSING_NAZARI_GRADE: [MessageHandler(filters.TEXT & ~filters.COMMAND, choose_nazari_grade)],
@@ -521,6 +534,29 @@ emami_collection_conv = ConversationHandler(
 )
 app.add_handler(emami_collection_conv)
 
+# ثبت مجموعه‌های PDF ویژه — مستقل از دستور /booklet و جزوه‌های معمولی.
+special_collection_conv = ConversationHandler(
+    entry_points=[
+        CommandHandler(
+            "addcollection",
+            cmd_add_special_pdf_collection,
+            filters=filters.Chat(chat_id=GROUP_ID),
+        )
+    ],
+    states={
+        ADMIN_SPECIAL_COLLECTION_METADATA: [
+            MessageHandler(filters.TEXT & ~filters.COMMAND, receive_special_collection_metadata)
+        ],
+        ADMIN_SPECIAL_COLLECTION_FILE: [
+            MessageHandler(filters.ALL & ~filters.COMMAND, receive_special_collection_file)
+        ],
+    },
+    fallbacks=[CommandHandler("cancel", cancel_special_pdf_collection)],
+    name="special_collection_conv",
+    persistent=HAS_PERSISTENCE,
+)
+app.add_handler(special_collection_conv)
+
 # آخرین لایه‌ی محافظ: متن خصوصی‌ای که هیچ مکالمه‌ای آن را مصرف نکرده،
 # پاسخ راهنما می‌گیرد؛ این هندلر پیام‌های معتبر و دستورات را نمی‌رباید.
 app.add_handler(
@@ -647,6 +683,7 @@ def _collect_allowed_states() -> dict:
         "admin_exam_conv": set(admin_exam_conv.states.keys()),
         "admin_booklet_conv": set(admin_booklet_conv.states.keys()),
         "emami_collection_conv": set(emami_collection_conv.states.keys()),
+        "special_collection_conv": set(special_collection_conv.states.keys()),
     }
 
 

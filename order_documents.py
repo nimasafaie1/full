@@ -174,6 +174,8 @@ def create_order_documents(
             detail_parts.append(f"پایه: {item['grade']}")
         if item.get("print_type"):
             detail_parts.append(str(item["print_type"]))
+        if item.get("binding") and item["binding"] != "بدون صحافی":
+            detail_parts.append(f"صحافی: {item['binding']}")
         table_data.append([
             _paragraph(quantity, styles["table"]),
             _paragraph(" — ".join(detail_parts), styles["table"]),

@@ -136,17 +136,20 @@ def chapters_for_teacher_grade(teacher: str = None, grade: str = None):
     return chapters
 
 
+def special_pdf_collection_label(collection: dict) -> str:
+    return (
+        f"📚 {collection.get('title')} — "
+        f"{collection.get('subject')} ({collection.get('chapter')})"
+    )
+
+
 def chapter_keyboard(grade: str, teacher: str = None):
     from prices import is_chapter_available
+    from database import get_special_pdf_collections
 
     keyboard = []
+    collections = get_special_pdf_collections(teacher=teacher, grade=grade) if teacher else []
     for chapter in chapters_for_teacher_grade(teacher, grade):
-        if (
-            teacher == "امامی" and grade == "دوازدهم"
-            and chapter == "فصل ۴"
-        ):
-            # این مجموعه یک مسیر مستقل است و زیرمجموعه فصل اول نیست.
-            keyboard.append([EMAMI_CHEMISTRY_COLLECTION_BUTTON])
         note = ""
         if teacher == "امامی" and grade == "دهم" and chapter == "فصل ۳":
             note = " (مخصوص سال دوازدهم)"
@@ -155,6 +158,10 @@ def chapter_keyboard(grade: str, teacher: str = None):
             keyboard.append([f"🔒 {chapter} {grade} (به‌زودی)"])
         else:
             keyboard.append([f"📄 {chapter} {grade}{note}"])
+
+        for collection in collections:
+            if collection.get("chapter") == chapter:
+                keyboard.append([special_pdf_collection_label(collection)])
 
     keyboard += _nav_rows()
     return ReplyKeyboardMarkup(keyboard, resize_keyboard=True)
