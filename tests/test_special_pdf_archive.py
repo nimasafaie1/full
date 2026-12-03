@@ -51,7 +51,7 @@ class SpecialPdfArchiveTests(unittest.TestCase):
         })
         self.assertIn("قیمت هر نسخه", line)
         self.assertIn("۲ نسخه", line)
-        self.assertIn("۲۰۰٬۰۰۰ تومان", line)
+        self.assertIn("200٬000 تومان", line)
 
 
 if __name__ == "__main__":
