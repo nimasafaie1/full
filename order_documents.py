@@ -23,6 +23,8 @@ from reportlab.platypus import (
     Image,
 )
 
+from prices import format_price
+
 
 _FONT_NAME = "ChapAlmaUnicode"
 _FONT_BOLD_NAME = "ChapAlmaUnicodeBold"
@@ -176,6 +178,11 @@ def create_order_documents(
             detail_parts.append(str(item["print_type"]))
         if item.get("binding") and item["binding"] != "بدون صحافی":
             detail_parts.append(f"صحافی: {item['binding']}")
+        if item.get("type") == "collection":
+            row_total = int(item.get("price") or 0)
+            unit_price = row_total // max(1, int(quantity or 1))
+            detail_parts.append(f"قیمت هر نسخه: {format_price(unit_price)}")
+            detail_parts.append(f"جمع ردیف: {format_price(row_total)}")
         table_data.append([
             _paragraph(quantity, styles["table"]),
             _paragraph(" — ".join(detail_parts), styles["table"]),
