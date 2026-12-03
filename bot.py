@@ -243,11 +243,13 @@ app = builder.build()
 async def log_incoming_update(update, context):
     """ثبت دریافت آپدیت بدون ذخیره متن پیام یا اطلاعات شخصی کاربر."""
     message = getattr(update, "effective_message", None)
+    chat = getattr(update, "effective_chat", None)
     logger.info(
-        "TELEGRAM_UPDATE_RECEIVED update_id=%s message_id=%s chat_type=%s",
+        "TELEGRAM_UPDATE_RECEIVED update_id=%s message_id=%s chat_type=%s chat_id=%s",
         getattr(update, "update_id", None),
         getattr(message, "message_id", None),
-        getattr(getattr(update, "effective_chat", None), "type", None),
+        getattr(chat, "type", None),
+        getattr(chat, "id", None),
     )
 
 
