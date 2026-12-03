@@ -164,12 +164,18 @@ class RequestedFeatureTests(unittest.TestCase):
         self.assertEqual(len(captured), 1)
         self.assertNotIn(b"customer database test fixture", captured[0])
         decrypted = Fernet(key).decrypt(captured[0])
-        with tempfile.NamedTemporaryFile(suffix=".db") as restored:
-            restored.write(decrypted)
-            restored.flush()
-            restored_conn = sqlite3.connect(restored.name)
-            value = restored_conn.execute("SELECT value FROM backup_fixture ORDER BY rowid DESC LIMIT 1").fetchone()[0]
-            restored_conn.close()
+        with tempfile.TemporaryDirectory() as temp_dir:
+            restored_path = os.path.join(temp_dir, "restored.db")
+            with open(restored_path, "wb") as restored:
+                restored.write(decrypted)
+
+            restored_conn = sqlite3.connect(restored_path)
+            try:
+                value = restored_conn.execute(
+                    "SELECT value FROM backup_fixture ORDER BY rowid DESC LIMIT 1"
+                ).fetchone()[0]
+            finally:
+                restored_conn.close()
         self.assertEqual(value, "customer database test fixture")
 
 
@@ -260,7 +266,11 @@ class RequestedFeatureTests(unittest.TestCase):
         labels = [row[0].text for row in keyboard.keyboard]
         collection_label = "📚 مجموعه امتحانات شیمی فصل اول — شیمی (فصل ۱)"
         self.assertIn(collection_label, labels)
-        self.assertLess(labels.index(collection_label), labels.index("📄 فصل ۲ دوازدهم"))
+        chapter_positions = [
+            index for index, label in enumerate(labels)
+            if label.startswith("📄 فصل ") or label.startswith("🔒 فصل ")
+        ]
+        self.assertGreater(labels.index(collection_label), max(chapter_positions))
 
     def test_emami_upload_conversation_is_in_persistence_allowlist(self):
         source = (Path(__file__).resolve().parents[1] / "bot.py").read_text(encoding="utf-8")
