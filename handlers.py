@@ -2005,16 +2005,23 @@ async def receive_special_collection_file(update: Update, context: ContextTypes.
         return ADMIN_SPECIAL_COLLECTION_FILE
 
     file_name = os.path.basename((document.file_name or "collection.pdf").replace("\\", "/")) or "collection.pdf"
-    with tempfile.TemporaryDirectory() as tmp_dir:
-        local_path = os.path.join(tmp_dir, file_name)
-        if not await _safe_download(context.bot, document.file_id, local_path):
-            await update.message.reply_text(FILE_DOWNLOAD_FAILED_MESSAGE)
-            return ADMIN_SPECIAL_COLLECTION_FILE
-        try:
-            pages = count_pages(local_path, file_name)
-        except PageCountError as exc:
-            await update.message.reply_text(str(exc))
-            return ADMIN_SPECIAL_COLLECTION_FILE
+    # شمارش صفحات فقط در حافظه انجام می‌شود؛ PDF روی دیسک سرور نوشته نمی‌شود.
+    from io import BytesIO
+    pdf_buffer = BytesIO()
+    try:
+        telegram_file = await context.bot.get_file(document.file_id)
+        await telegram_file.download_to_memory(out=pdf_buffer)
+        pdf_buffer.seek(0)
+        pages = count_pages(pdf_buffer, file_name)
+    except PageCountError as exc:
+        await update.message.reply_text(str(exc))
+        return ADMIN_SPECIAL_COLLECTION_FILE
+    except Exception:
+        logger.exception("Downloading special PDF into memory for page counting failed")
+        await update.message.reply_text(FILE_DOWNLOAD_FAILED_MESSAGE)
+        return ADMIN_SPECIAL_COLLECTION_FILE
+    finally:
+        pdf_buffer.close()
 
     archive_caption = (
         f"📚 {data['title']}\n"
