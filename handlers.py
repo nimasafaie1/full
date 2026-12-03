@@ -915,7 +915,17 @@ def _item_line(item: dict) -> str:
     if print_type:
         title += f" — {print_type}"
 
-    return f"• {title} — {format_price(item.get('price'))}"
+    total_price = item.get("price") or 0
+    if item.get("type") == "collection":
+        quantity = max(1, int(quantity or 1))
+        unit_price = total_price // quantity
+        return (
+            f"• {title}\n"
+            f"  قیمت هر نسخه: {format_price(unit_price)} × {quantity} نسخه"
+            f" = {format_price(total_price)}"
+        )
+
+    return f"• {title} — {format_price(total_price)}"
 
 
 async def _show_add_more_prompt(update: Update, context: ContextTypes.DEFAULT_TYPE, prefix: str = ""):
@@ -1302,23 +1312,37 @@ async def choose_chapter(update: Update, context: ContextTypes.DEFAULT_TYPE):
             teacher=teacher, grade=grade, subject=collection.get("subject"),
             item_key=collection.get("title"), item_id=collection.get("id"),
         )
-        sent = await _safe_send_document(
-            context.bot,
-            chat_id=update.effective_chat.id,
-            document=collection["file_id"],
-            caption=(
-                f"📄 {collection['title']}\n"
-                f"استاد: {collection['teacher']} | درس: {collection['subject']}\n"
-                f"پایه: {collection['grade']} | {collection['chapter']}\n"
-                f"تعداد صفحات: {collection['pages']}"
-            ),
-            reply_markup=InlineKeyboardMarkup([[
-                InlineKeyboardButton(
-                    "🖨 پرینت این فایل",
-                    callback_data=f"print_collection:{collection['id']}",
+        reply_markup = InlineKeyboardMarkup([[
+            InlineKeyboardButton(
+                "🖨 پرینت این فایل",
+                callback_data=f"print_collection:{collection['id']}",
+            )
+        ]])
+        if collection.get("archive_channel_id") and collection.get("archive_message_id"):
+            try:
+                sent = await context.bot.forward_message(
+                    chat_id=update.effective_chat.id,
+                    from_chat_id=collection["archive_channel_id"],
+                    message_id=collection["archive_message_id"],
                 )
-            ]]),
-        )
+                await sent.edit_reply_markup(reply_markup=reply_markup)
+            except Exception:
+                logger.exception("Forwarding special PDF collection %s from archive failed", collection["id"])
+                sent = None
+        else:
+            # Backward compatibility for catalog entries created before channel archiving.
+            sent = await _safe_send_document(
+                context.bot,
+                chat_id=update.effective_chat.id,
+                document=collection["file_id"],
+                caption=(
+                    f"📄 {collection['title']}\n"
+                    f"استاد: {collection['teacher']} | درس: {collection['subject']}\n"
+                    f"پایه: {collection['grade']} | {collection['chapter']}\n"
+                    f"تعداد صفحات: {collection['pages']}"
+                ),
+                reply_markup=reply_markup,
+            )
         if not sent:
             await update.message.reply_text(FILE_SEND_FAILED_MESSAGE)
         return CHOOSING_CHAPTER
@@ -1867,6 +1891,8 @@ async def start_special_pdf_collection_print(update: Update, context: ContextTyp
         "file_id": collection["file_id"],
         "source_file_id": collection["file_id"],
         "collection_id": collection["id"],
+        "archive_channel_id": collection.get("archive_channel_id"),
+        "archive_message_id": collection.get("archive_message_id"),
         "pages": int(collection["pages"]),
         "quantity": 1,
     }
@@ -1970,6 +1996,13 @@ async def receive_special_collection_file(update: Update, context: ContextTypes.
     if document.file_size and document.file_size > MAX_FILE_SIZE_BYTES:
         await update.message.reply_text(f"حجم فایل بیش از حد مجاز است؛ حداکثر {MAX_FILE_SIZE_MB} مگابایت.")
         return ADMIN_SPECIAL_COLLECTION_FILE
+    from config import SPECIAL_COLLECTION_ARCHIVE_CHANNEL_ID
+    if not SPECIAL_COLLECTION_ARCHIVE_CHANNEL_ID:
+        await update.message.reply_text(
+            "شناسه کانال آرشیو مجموعه‌های ویژه در تنظیمات محیط تست ثبت نشده است."
+        )
+        return ADMIN_SPECIAL_COLLECTION_FILE
+
     file_name = os.path.basename((document.file_name or "collection.pdf").replace("\\", "/")) or "collection.pdf"
     with tempfile.TemporaryDirectory() as tmp_dir:
         local_path = os.path.join(tmp_dir, file_name)
@@ -1981,15 +2014,58 @@ async def receive_special_collection_file(update: Update, context: ContextTypes.
         except PageCountError as exc:
             await update.message.reply_text(str(exc))
             return ADMIN_SPECIAL_COLLECTION_FILE
+
+    archive_caption = (
+        f"📚 {data['title']}\n"
+        f"استاد: {data['teacher']} | درس: {data['subject']}\n"
+        f"پایه: {data['grade']} | {data['chapter']}\n"
+        f"تعداد صفحات: {pages}"
+    )
+    try:
+        archived = await context.bot.copy_message(
+            chat_id=SPECIAL_COLLECTION_ARCHIVE_CHANNEL_ID,
+            from_chat_id=update.effective_chat.id,
+            message_id=update.message.message_id,
+            caption=archive_caption,
+        )
+    except Exception:
+        logger.exception("Copying special PDF collection to archive channel failed")
+        await update.message.reply_text(
+            "ارسال فایل به کانال آرشیو ناموفق بود. دسترسی ادمین ربات به کانال را بررسی کنید."
+        )
+        return ADMIN_SPECIAL_COLLECTION_FILE
+
     from database import save_special_pdf_collection
     try:
         collection_id = save_special_pdf_collection(
             **data, file_id=document.file_id, pages=pages,
             uploaded_by=update.effective_user.id if update.effective_user else None,
+            archive_channel_id=SPECIAL_COLLECTION_ARCHIVE_CHANNEL_ID,
+            archive_message_id=archived.message_id,
         )
     except ValueError as exc:
+        try:
+            await context.bot.delete_message(
+                chat_id=SPECIAL_COLLECTION_ARCHIVE_CHANNEL_ID,
+                message_id=archived.message_id,
+            )
+        except Exception:
+            logger.exception("Could not remove unregistered archive post after duplicate collection")
         await update.message.reply_text(f"❌ {exc}\nبرای ثبت فایل جدید، عنوان متفاوتی انتخاب کنید.")
         return ADMIN_SPECIAL_COLLECTION_METADATA
+    except Exception:
+        logger.exception("Saving special PDF collection metadata failed")
+        try:
+            await context.bot.delete_message(
+                chat_id=SPECIAL_COLLECTION_ARCHIVE_CHANNEL_ID,
+                message_id=archived.message_id,
+            )
+        except Exception:
+            logger.exception("Could not remove unregistered archive post after database failure")
+        await update.message.reply_text(
+            "فایل به آرشیو ارسال شد، اما ثبت اطلاعات مجموعه در پایگاه داده ناموفق بود. دوباره تلاش کنید."
+        )
+        return ADMIN_SPECIAL_COLLECTION_FILE
     context.user_data.pop("admin_special_pdf_collection", None)
     await update.message.reply_text(
         f"✅ مجموعه PDF ویژه ثبت شد.\nشناسه: {collection_id}\n"
@@ -3749,16 +3825,31 @@ async def receive_receipt(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 document=item["file_id"],
                 caption=f"📎 فایل جزوه دلخواه ({item.get('file_name')}) — سفارش {order_id}",
             )
-        elif item.get("type") == "collection" and (item.get("source_file_id") or item.get("file_id")):
-            await _safe_send_document(
-                context.bot,
-                chat_id=GROUP_ID,
-                document=item.get("source_file_id") or item.get("file_id"),
-                caption=(
-                    f"📚 فایل مجموعه ویژه: {item.get('title') or item.get('chapter')} "
-                    f"— سفارش {order_id}"
-                ),
-            )
+        elif item.get("type") == "collection":
+            from database import get_special_pdf_collection_by_id
+            collection = get_special_pdf_collection_by_id(item.get("collection_id"))
+            if collection and collection.get("archive_channel_id") and collection.get("archive_message_id"):
+                try:
+                    await context.bot.forward_message(
+                        chat_id=GROUP_ID,
+                        from_chat_id=collection["archive_channel_id"],
+                        message_id=collection["archive_message_id"],
+                    )
+                except Exception:
+                    logger.exception(
+                        "Forwarding archived collection %s to management group failed",
+                        item.get("collection_id"),
+                    )
+            elif item.get("source_file_id") or item.get("file_id"):
+                await _safe_send_document(
+                    context.bot,
+                    chat_id=GROUP_ID,
+                    document=item.get("source_file_id") or item.get("file_id"),
+                    caption=(
+                        f"📚 فایل مجموعه ویژه: {item.get('title') or item.get('chapter')} "
+                        f"— سفارش {order_id}"
+                    ),
+                )
 
     delivered = await _safe_reply_text(update, f"{RECEIPT_SENT_TO_USER}\n📌 شماره سفارش شما: #{order_id}", main_keyboard())
     if not delivered:
