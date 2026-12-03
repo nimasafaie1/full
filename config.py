@@ -17,6 +17,7 @@ os.environ.setdefault("CHAPALMA_PERSISTENCE_FILE", str(_project_dir / "test_bot_
 BOT_TOKEN = os.getenv("BOT_TOKEN", "")
 GROUP_ID = int(os.getenv("GROUP_ID", "0"))
 EXAM_CHANNEL_ID = int(os.getenv("EXAM_CHANNEL_ID", "0"))
+SPECIAL_COLLECTION_ARCHIVE_CHANNEL_ID = int(os.getenv("SPECIAL_COLLECTION_ARCHIVE_CHANNEL_ID", "0"))
 DROP_PENDING_UPDATES = True
 PERSISTENCE_FILE = os.getenv("CHAPALMA_PERSISTENCE_FILE", str(_project_dir / "test_bot_persistence.pkl"))
 
