@@ -339,11 +339,15 @@ def create_tables():
         uploaded_by INTEGER,
         active INTEGER NOT NULL DEFAULT 1,
         legacy_key TEXT UNIQUE,
+        archive_channel_id INTEGER,
+        archive_message_id INTEGER,
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
         updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
         UNIQUE(teacher, subject, grade, chapter, title)
     )
     """)
+    _add_column_if_missing(cursor, "special_pdf_collections", "archive_channel_id", "INTEGER")
+    _add_column_if_missing(cursor, "special_pdf_collections", "archive_message_id", "INTEGER")
     cursor.execute("""
     CREATE INDEX IF NOT EXISTS idx_special_pdf_collections_lookup
     ON special_pdf_collections(teacher, grade, chapter, active)
@@ -2163,7 +2167,7 @@ def save_order(user_id, teacher, grade, chapter, print_type, delivery, address,
 
 def save_special_pdf_collection(
     title, teacher, subject, grade, chapter, file_id, pages, uploaded_by=None,
-    replace_existing=False,
+    replace_existing=False, archive_channel_id=None, archive_message_id=None,
 ):
     title = str(title or "").strip()
     teacher = str(teacher or "").strip()
@@ -2174,6 +2178,11 @@ def save_special_pdf_collection(
     pages = int(pages or 0)
     if not all((title, teacher, subject, grade, chapter, file_id)) or pages <= 0:
         raise ValueError("اطلاعات مجموعه PDF کامل و معتبر نیست.")
+    if (archive_channel_id is None) != (archive_message_id is None):
+        raise ValueError("شناسه کانال و پیام آرشیو باید هم‌زمان ثبت شوند.")
+    if archive_channel_id is not None:
+        archive_channel_id = int(archive_channel_id)
+        archive_message_id = int(archive_message_id)
 
     conn = connect()
     try:
@@ -2187,18 +2196,20 @@ def save_special_pdf_collection(
         if existing:
             conn.execute(
                 """UPDATE special_pdf_collections
-                   SET file_id=?, pages=?, uploaded_by=?, active=1,
-                       updated_at=CURRENT_TIMESTAMP
+                   SET file_id=?, pages=?, uploaded_by=?, archive_channel_id=?,
+                       archive_message_id=?, active=1, updated_at=CURRENT_TIMESTAMP
                    WHERE id=?""",
-                (file_id, pages, uploaded_by, existing[0]),
+                (file_id, pages, uploaded_by, archive_channel_id, archive_message_id, existing[0]),
             )
             collection_id = existing[0]
         else:
             cursor = conn.execute(
                 """INSERT INTO special_pdf_collections
-                   (title, teacher, subject, grade, chapter, file_id, pages, uploaded_by)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-                (title, teacher, subject, grade, chapter, file_id, pages, uploaded_by),
+                   (title, teacher, subject, grade, chapter, file_id, pages, uploaded_by,
+                    archive_channel_id, archive_message_id)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (title, teacher, subject, grade, chapter, file_id, pages, uploaded_by,
+                 archive_channel_id, archive_message_id),
             )
             collection_id = cursor.lastrowid
         conn.commit()
