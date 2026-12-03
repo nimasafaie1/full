@@ -159,9 +159,9 @@ def chapter_keyboard(grade: str, teacher: str = None):
         else:
             keyboard.append([f"📄 {chapter} {grade}{note}"])
 
-        for collection in collections:
-            if collection.get("chapter") == chapter:
-                keyboard.append([special_pdf_collection_label(collection)])
+    # مجموعه‌های ویژه بعد از تمام فصل‌ها نمایش داده می‌شوند تا ترتیب فصل‌ها به‌هم نخورد.
+    for collection in collections:
+        keyboard.append([special_pdf_collection_label(collection)])
 
     keyboard += _nav_rows()
     return ReplyKeyboardMarkup(keyboard, resize_keyboard=True)
