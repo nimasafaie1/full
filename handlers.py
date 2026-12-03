@@ -908,7 +908,7 @@ def _item_line(item: dict) -> str:
         title = f"{item.get('teacher')} - {item.get('grade')} - {item.get('chapter')}"
 
     quantity = item.get("quantity", 1)
-    if quantity and quantity > 1:
+    if quantity and quantity > 1 and item.get("type") != "collection":
         title += f" × {quantity}"
 
     print_type = item.get("print_type")
@@ -918,10 +918,11 @@ def _item_line(item: dict) -> str:
     total_price = item.get("price") or 0
     if item.get("type") == "collection":
         quantity = max(1, int(quantity or 1))
+        quantity_text = str(quantity).translate(str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹"))
         unit_price = total_price // quantity
         return (
             f"• {title}\n"
-            f"  قیمت هر نسخه: {format_price(unit_price)} × {quantity} نسخه"
+            f"  قیمت هر نسخه: {format_price(unit_price)} × {quantity_text} نسخه"
             f" = {format_price(total_price)}"
         )
 
