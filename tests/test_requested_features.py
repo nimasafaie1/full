@@ -301,7 +301,8 @@ class RequestedFeatureTests(unittest.TestCase):
             asyncio.run(handlers._send_payment_prompt(message, context, user_id=9001))
         sent_text = message.reply_text.await_args.args[0]
         self.assertIn("میدان کاخ، پاساژ سرمایه، طبقه همکف، واحد ۱۶، چاپ آلما", sent_text)
-        self.assertIn("۱۱:۰۰ تا ۱۷:۳۰", sent_text)
+        self.assertIn("۱۱:۰۰ تا ۱۹:۰۰", sent_text)
+        self.assertNotIn("۱۷:۳۰", sent_text)
 
     def test_shipped_payment_prompt_does_not_contain_pickup_address(self):
         message = SimpleNamespace(
