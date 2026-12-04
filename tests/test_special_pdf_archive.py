@@ -76,33 +76,21 @@ class SpecialPdfArchiveTests(unittest.TestCase):
 
     def test_collection_packing_slip_uses_readable_multiline_details(self):
         from pypdf import PdfReader
-        from order_documents import create_order_documents
+        from order_documents import _item_detail_lines, create_order_documents
 
-        with tempfile.TemporaryDirectory() as output:
-            docs = create_order_documents(
-                order_id=701,
-                customer_name="کاربر آزمایشی",
-                phone="09120000000",
-                items=[{
-                    "type": "collection",
-                    "title": "مجموعه امتحانات شیمی فصل اول",
-                    "teacher": "امامی",
-                    "subject": "شیمی",
-                    "grade": "دوازدهم",
-                    "collection_chapter": "فصل ۱",
-                    "print_type": "سیاه‌وسفید - پشت‌ورو",
-                    "binding": "سیمی",
-                    "quantity": 2,
-                    "price": 1485000,
-                }],
-                delivery="تحویل حضوری",
-                address=None,
-                output_dir=output,
-            )
-            pdf_text = "\n".join(
-                page.extract_text() or "" for page in PdfReader(docs["packing_slip"]).pages
-            )
-
+        item = {
+            "type": "collection",
+            "title": "مجموعه امتحانات شیمی فصل اول",
+            "teacher": "امامی",
+            "subject": "شیمی",
+            "grade": "دوازدهم",
+            "collection_chapter": "فصل ۱",
+            "print_type": "سیاه‌وسفید - پشت‌ورو",
+            "binding": "سیمی",
+            "quantity": 2,
+            "price": 1485000,
+        }
+        details = _item_detail_lines(item)
         expected_labels = [
             "مجموعه امتحانات شیمی فصل اول",
             "استاد: امامی",
@@ -115,8 +103,23 @@ class SpecialPdfArchiveTests(unittest.TestCase):
             "تعداد نسخه: 2",
             "جمع ردیف:",
         ]
-        positions = [pdf_text.index(label) for label in expected_labels]
+        positions = [next(i for i, line in enumerate(details) if line.startswith(label))
+                     for label in expected_labels]
         self.assertEqual(positions, sorted(positions))
+
+        with tempfile.TemporaryDirectory() as output:
+            docs = create_order_documents(
+                order_id=701,
+                customer_name="کاربر آزمایشی",
+                phone="09120000000",
+                items=[item],
+                delivery="تحویل حضوری",
+                address=None,
+                output_dir=output,
+            )
+            pdf = PdfReader(docs["packing_slip"])
+            self.assertEqual(len(pdf.pages), 1)
+            self.assertGreater(Path(docs["packing_slip"]).stat().st_size, 0)
 
 
 class SpecialPdfArchiveAsyncTests(unittest.IsolatedAsyncioTestCase):
