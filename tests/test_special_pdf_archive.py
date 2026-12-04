@@ -2,6 +2,8 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 _TEST_ROOT = tempfile.TemporaryDirectory(prefix="chapalma_special_archive_")
 os.environ["CHAPALMA_DB_NAME"] = str(Path(_TEST_ROOT.name) / "archive_tests.db")
@@ -42,16 +44,102 @@ class SpecialPdfArchiveTests(unittest.TestCase):
         self.assertTrue(chapter_positions)
         self.assertGreater(labels.index(collection_label), max(chapter_positions))
 
-    def test_collection_cart_line_shows_unit_quantity_and_row_total(self):
+    def test_collection_cart_line_shows_order_details_in_clear_sequence(self):
         line = handlers._item_line({
             "type": "collection",
-            "title": "مجموعه امتحانات شیمی",
+            "title": "مجموعه امتحانات شیمی فصل اول",
+            "teacher": "امامی",
+            "subject": "شیمی",
+            "grade": "دوازدهم",
+            "collection_chapter": "فصل ۱",
+            "print_type": "سیاه‌وسفید - پشت‌ورو",
+            "binding": "سیمی",
             "quantity": 2,
-            "price": 200000,
+            "price": 1485000,
         })
-        self.assertIn("قیمت هر نسخه", line)
-        self.assertIn("۲ نسخه", line)
-        self.assertIn("200٬000 تومان", line)
+        expected_labels = [
+            "مجموعه امتحانات شیمی فصل اول",
+            "استاد: امامی",
+            "درس: شیمی",
+            "پایه: دوازدهم",
+            "فصل: فصل ۱",
+            "نوع چاپ: سیاه‌وسفید - پشت‌ورو",
+            "صحافی: سیمی",
+            "قیمت هر نسخه:",
+            "تعداد نسخه: ۲",
+            "جمع ردیف:",
+        ]
+        positions = [line.index(label) for label in expected_labels]
+        self.assertEqual(positions, sorted(positions))
+        self.assertIn("742٬500 تومان", line)
+        self.assertIn("1٬485٬000 تومان", line)
+
+    def test_collection_packing_slip_uses_readable_multiline_details(self):
+        from pypdf import PdfReader
+        from order_documents import create_order_documents
+
+        with tempfile.TemporaryDirectory() as output:
+            docs = create_order_documents(
+                order_id=701,
+                customer_name="کاربر آزمایشی",
+                phone="09120000000",
+                items=[{
+                    "type": "collection",
+                    "title": "مجموعه امتحانات شیمی فصل اول",
+                    "teacher": "امامی",
+                    "subject": "شیمی",
+                    "grade": "دوازدهم",
+                    "collection_chapter": "فصل ۱",
+                    "print_type": "سیاه‌وسفید - پشت‌ورو",
+                    "binding": "سیمی",
+                    "quantity": 2,
+                    "price": 1485000,
+                }],
+                delivery="تحویل حضوری",
+                address=None,
+                output_dir=output,
+            )
+            pdf_text = "\n".join(
+                page.extract_text() or "" for page in PdfReader(docs["packing_slip"]).pages
+            )
+
+        expected_labels = [
+            "مجموعه امتحانات شیمی فصل اول",
+            "استاد: امامی",
+            "درس: شیمی",
+            "پایه: دوازدهم",
+            "فصل: فصل ۱",
+            "نوع چاپ: سیاه‌وسفید - پشت‌ورو",
+            "صحافی: سیمی",
+            "قیمت هر نسخه:",
+            "تعداد نسخه: 2",
+            "جمع ردیف:",
+        ]
+        positions = [pdf_text.index(label) for label in expected_labels]
+        self.assertEqual(positions, sorted(positions))
+
+
+class SpecialPdfArchiveAsyncTests(unittest.IsolatedAsyncioTestCase):
+    async def test_archived_collection_is_copied_with_inline_print_button(self):
+        reply_markup = object()
+        bot = SimpleNamespace(copy_message=AsyncMock(return_value=SimpleNamespace(message_id=99)))
+        collection = {
+            "id": 7,
+            "archive_channel_id": -1005667353062,
+            "archive_message_id": 42,
+        }
+
+        result = await handlers._send_special_pdf_collection_message(
+            bot, chat_id=123456, collection=collection, reply_markup=reply_markup
+        )
+
+        self.assertEqual(result.message_id, 99)
+        bot.copy_message.assert_awaited_once_with(
+            chat_id=123456,
+            from_chat_id=-1005667353062,
+            message_id=42,
+            reply_markup=reply_markup,
+        )
 
 
 if __name__ == "__main__":
