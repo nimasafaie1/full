@@ -168,24 +168,40 @@ def create_order_documents(
         _paragraph("شرح سفارش", styles["table"]),
     ]]
     for item in item_rows:
-        quantity = item.get("quantity") or 1
+        quantity = max(1, int(item.get("quantity") or 1))
         detail_parts = [_item_title(item)]
-        if item.get("teacher"):
-            detail_parts.append(f"استاد: {item['teacher']}")
-        if item.get("grade"):
-            detail_parts.append(f"پایه: {item['grade']}")
-        if item.get("print_type"):
-            detail_parts.append(str(item["print_type"]))
-        if item.get("binding") and item["binding"] != "بدون صحافی":
-            detail_parts.append(f"صحافی: {item['binding']}")
         if item.get("type") == "collection":
+            if item.get("teacher"):
+                detail_parts.append(f"استاد: {item['teacher']}")
+            if item.get("subject"):
+                detail_parts.append(f"درس: {item['subject']}")
+            if item.get("grade"):
+                detail_parts.append(f"پایه: {item['grade']}")
+            chapter = item.get("collection_chapter")
+            if chapter:
+                detail_parts.append(f"فصل: {chapter}")
+            if item.get("print_type"):
+                detail_parts.append(f"نوع چاپ: {item['print_type']}")
+            detail_parts.append(f"صحافی: {item.get('binding') or 'بدون صحافی'}")
             row_total = int(item.get("price") or 0)
-            unit_price = row_total // max(1, int(quantity or 1))
+            unit_price = row_total // quantity
             detail_parts.append(f"قیمت هر نسخه: {format_price(unit_price)}")
+            detail_parts.append(f"تعداد نسخه: {quantity}")
             detail_parts.append(f"جمع ردیف: {format_price(row_total)}")
+            detail_text = "\n".join(detail_parts)
+        else:
+            if item.get("teacher"):
+                detail_parts.append(f"استاد: {item['teacher']}")
+            if item.get("grade"):
+                detail_parts.append(f"پایه: {item['grade']}")
+            if item.get("print_type"):
+                detail_parts.append(str(item["print_type"]))
+            if item.get("binding") and item["binding"] != "بدون صحافی":
+                detail_parts.append(f"صحافی: {item['binding']}")
+            detail_text = " — ".join(detail_parts)
         table_data.append([
             _paragraph(quantity, styles["table"]),
-            _paragraph(" — ".join(detail_parts), styles["table"]),
+            _paragraph(detail_text, styles["table"]),
         ])
 
     table = Table(table_data, colWidths=[15 * mm, 77 * mm], repeatRows=1)
