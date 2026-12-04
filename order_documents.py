@@ -133,6 +133,39 @@ def _item_title(item: dict) -> str:
     )
 
 
+def _item_detail_lines(item: dict) -> list[str]:
+    """Build ordered, human-readable detail lines for a packing-slip item."""
+    details = [_item_title(item)]
+    if item.get("type") == "collection":
+        if item.get("teacher"):
+            details.append(f"استاد: {item['teacher']}")
+        if item.get("subject"):
+            details.append(f"درس: {item['subject']}")
+        if item.get("grade"):
+            details.append(f"پایه: {item['grade']}")
+        if item.get("collection_chapter"):
+            details.append(f"فصل: {item['collection_chapter']}")
+        if item.get("print_type"):
+            details.append(f"نوع چاپ: {item['print_type']}")
+        details.append(f"صحافی: {item.get('binding') or 'بدون صحافی'}")
+        quantity = max(1, int(item.get("quantity") or 1))
+        row_total = int(item.get("price") or 0)
+        details.append(f"قیمت هر نسخه: {format_price(row_total // quantity)}")
+        details.append(f"تعداد نسخه: {quantity}")
+        details.append(f"جمع ردیف: {format_price(row_total)}")
+        return details
+
+    if item.get("teacher"):
+        details.append(f"استاد: {item['teacher']}")
+    if item.get("grade"):
+        details.append(f"پایه: {item['grade']}")
+    if item.get("print_type"):
+        details.append(str(item["print_type"]))
+    if item.get("binding") and item["binding"] != "بدون صحافی":
+        details.append(f"صحافی: {item['binding']}")
+    return details
+
+
 def create_order_documents(
     *,
     order_id: int,
@@ -169,36 +202,12 @@ def create_order_documents(
     ]]
     for item in item_rows:
         quantity = max(1, int(item.get("quantity") or 1))
-        detail_parts = [_item_title(item)]
-        if item.get("type") == "collection":
-            if item.get("teacher"):
-                detail_parts.append(f"استاد: {item['teacher']}")
-            if item.get("subject"):
-                detail_parts.append(f"درس: {item['subject']}")
-            if item.get("grade"):
-                detail_parts.append(f"پایه: {item['grade']}")
-            chapter = item.get("collection_chapter")
-            if chapter:
-                detail_parts.append(f"فصل: {chapter}")
-            if item.get("print_type"):
-                detail_parts.append(f"نوع چاپ: {item['print_type']}")
-            detail_parts.append(f"صحافی: {item.get('binding') or 'بدون صحافی'}")
-            row_total = int(item.get("price") or 0)
-            unit_price = row_total // quantity
-            detail_parts.append(f"قیمت هر نسخه: {format_price(unit_price)}")
-            detail_parts.append(f"تعداد نسخه: {quantity}")
-            detail_parts.append(f"جمع ردیف: {format_price(row_total)}")
-            detail_text = "\n".join(detail_parts)
-        else:
-            if item.get("teacher"):
-                detail_parts.append(f"استاد: {item['teacher']}")
-            if item.get("grade"):
-                detail_parts.append(f"پایه: {item['grade']}")
-            if item.get("print_type"):
-                detail_parts.append(str(item["print_type"]))
-            if item.get("binding") and item["binding"] != "بدون صحافی":
-                detail_parts.append(f"صحافی: {item['binding']}")
-            detail_text = " — ".join(detail_parts)
+        detail_parts = _item_detail_lines(item)
+        detail_text = (
+            "\n".join(detail_parts)
+            if item.get("type") == "collection"
+            else " — ".join(detail_parts)
+        )
         table_data.append([
             _paragraph(quantity, styles["table"]),
             _paragraph(detail_text, styles["table"]),
