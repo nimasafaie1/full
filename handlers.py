@@ -598,7 +598,7 @@ async def _send_payment_prompt(message, context, resumed=False, user_id=None):
         pickup_info = (
             "\n\n🏪 محل تحویل حضوری:\n"
             "میدان کاخ، پاساژ سرمایه، طبقه همکف، واحد ۱۶، چاپ آلما\n"
-            "🕚 ساعت مراجعه: همه‌روزه از ۱۱:۰۰ تا ۱۷:۳۰"
+            "🕚 ساعت مراجعه: همه‌روزه از ۱۱:۰۰ تا ۱۹:۰۰"
         )
     if not CARD_NUMBER:
         text = (
@@ -892,12 +892,32 @@ async def start_order_flow(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 def _item_line(item: dict) -> str:
+    if item.get("type") == "collection":
+        title = item.get("title") or item.get("chapter") or "مجموعه PDF"
+        quantity = max(1, int(item.get("quantity") or 1))
+        quantity_text = str(quantity).translate(str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹"))
+        total_price = int(item.get("price") or 0)
+        unit_price = total_price // quantity
+        lines = [f"• 📚 {title}"]
+        if item.get("teacher"):
+            lines.append(f"  استاد: {item['teacher']}")
+        if item.get("subject"):
+            lines.append(f"  درس: {item['subject']}")
+        if item.get("grade"):
+            lines.append(f"  پایه: {item['grade']}")
+        chapter = item.get("collection_chapter")
+        if chapter:
+            lines.append(f"  فصل: {chapter}")
+        if item.get("print_type"):
+            lines.append(f"  نوع چاپ: {item['print_type']}")
+        lines.append(f"  صحافی: {item.get('binding') or 'بدون صحافی'}")
+        lines.append(f"  قیمت هر نسخه: {format_price(unit_price)}")
+        lines.append(f"  تعداد نسخه: {quantity_text}")
+        lines.append(f"  جمع ردیف: {format_price(total_price)}")
+        return "\n".join(lines)
+
     if item.get("type") == "custom":
         title = f"📎 {item.get('file_name')}"
-        if item.get("binding") and item["binding"] != "بدون صحافی":
-            title += f" ({item['binding']})"
-    elif item.get("type") == "collection":
-        title = f"📚 مجموعه PDF: {item.get('title') or item.get('chapter')}"
         if item.get("binding") and item["binding"] != "بدون صحافی":
             title += f" ({item['binding']})"
     elif item.get("type") == "nazari":
@@ -908,25 +928,14 @@ def _item_line(item: dict) -> str:
         title = f"{item.get('teacher')} - {item.get('grade')} - {item.get('chapter')}"
 
     quantity = item.get("quantity", 1)
-    if quantity and quantity > 1 and item.get("type") != "collection":
+    if quantity and quantity > 1:
         title += f" × {quantity}"
 
     print_type = item.get("print_type")
     if print_type:
         title += f" — {print_type}"
 
-    total_price = item.get("price") or 0
-    if item.get("type") == "collection":
-        quantity = max(1, int(quantity or 1))
-        quantity_text = str(quantity).translate(str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹"))
-        unit_price = total_price // quantity
-        return (
-            f"• {title}\n"
-            f"  قیمت هر نسخه: {format_price(unit_price)} × {quantity_text} نسخه"
-            f" = {format_price(total_price)}"
-        )
-
-    return f"• {title} — {format_price(total_price)}"
+    return f"• {title} — {format_price(item.get('price') or 0)}"
 
 
 async def _show_add_more_prompt(update: Update, context: ContextTypes.DEFAULT_TYPE, prefix: str = ""):
@@ -1278,6 +1287,31 @@ async def choose_nazari_booklet(update: Update, context: ContextTypes.DEFAULT_TY
     return await _finish_item(update, context)
 
 
+async def _send_special_pdf_collection_message(bot, chat_id, collection, reply_markup):
+    """Send an archived collection as a fresh copy with its own usable print button."""
+    if collection.get("archive_channel_id") and collection.get("archive_message_id"):
+        return await bot.copy_message(
+            chat_id=chat_id,
+            from_chat_id=collection["archive_channel_id"],
+            message_id=collection["archive_message_id"],
+            reply_markup=reply_markup,
+        )
+
+    # Backward compatibility for catalog entries created before channel archiving.
+    return await _safe_send_document(
+        bot,
+        chat_id=chat_id,
+        document=collection["file_id"],
+        caption=(
+            f"📄 {collection['title']}\n"
+            f"استاد: {collection['teacher']} | درس: {collection['subject']}\n"
+            f"پایه: {collection['grade']} | {collection['chapter']}\n"
+            f"تعداد صفحات: {collection['pages']}"
+        ),
+        reply_markup=reply_markup,
+    )
+
+
 async def choose_chapter(update: Update, context: ContextTypes.DEFAULT_TYPE):
     restart_state = await _handle_restart(update, context)
     if restart_state is not None:
@@ -1319,31 +1353,16 @@ async def choose_chapter(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 callback_data=f"print_collection:{collection['id']}",
             )
         ]])
-        if collection.get("archive_channel_id") and collection.get("archive_message_id"):
-            try:
-                sent = await context.bot.forward_message(
-                    chat_id=update.effective_chat.id,
-                    from_chat_id=collection["archive_channel_id"],
-                    message_id=collection["archive_message_id"],
-                )
-                await sent.edit_reply_markup(reply_markup=reply_markup)
-            except Exception:
-                logger.exception("Forwarding special PDF collection %s from archive failed", collection["id"])
-                sent = None
-        else:
-            # Backward compatibility for catalog entries created before channel archiving.
-            sent = await _safe_send_document(
+        try:
+            sent = await _send_special_pdf_collection_message(
                 context.bot,
                 chat_id=update.effective_chat.id,
-                document=collection["file_id"],
-                caption=(
-                    f"📄 {collection['title']}\n"
-                    f"استاد: {collection['teacher']} | درس: {collection['subject']}\n"
-                    f"پایه: {collection['grade']} | {collection['chapter']}\n"
-                    f"تعداد صفحات: {collection['pages']}"
-                ),
+                collection=collection,
                 reply_markup=reply_markup,
             )
+        except Exception:
+            logger.exception("Sending special PDF collection %s with print button failed", collection["id"])
+            sent = None
         if not sent:
             await update.message.reply_text(FILE_SEND_FAILED_MESSAGE)
         return CHOOSING_CHAPTER
@@ -1887,6 +1906,7 @@ async def start_special_pdf_collection_print(update: Update, context: ContextTyp
         "subject": collection["subject"],
         "grade": collection["grade"],
         "chapter": collection["title"],
+        "collection_chapter": collection["chapter"],
         "title": collection["title"],
         "file_name": f"{collection['title']}.pdf",
         "file_id": collection["file_id"],
