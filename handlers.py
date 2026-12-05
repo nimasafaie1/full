@@ -1009,25 +1009,14 @@ async def _show_add_more_prompt(update: Update, context: ContextTypes.DEFAULT_TY
     cart = _get_cart(context)
     total = sum(item.get("price") or 0 for item in cart)
     items_text = "\n".join(_item_line(item) for item in cart)
-    token = uuid.uuid4().hex[:16]
-    context.user_data["cart_prompt_token"] = token
-    context.user_data.pop("cart_prompt_message_id", None)
-
-    # Hide any old reply keyboard; cart actions are intentionally inline and one-use.
     await update.message.reply_text(
-        "برای انتخاب مرحله بعد، از دکمه‌های شیشه‌ای زیر پیام سبد خرید استفاده کنید.",
-        reply_markup=ReplyKeyboardRemove(),
-    )
-    prompt = await update.message.reply_text(
         f"{prefix}"
         f"🧾 سبد خرید شما:\n{items_text}\n\n"
         f"💰 جمع کل سبد: {format_price(total)}\n\n"
         "محصول دیگری اضافه می‌کنید یا سفارش را نهایی می‌کنید؟",
-        reply_markup=add_more_keyboard(token),
+        reply_markup=add_more_keyboard(),
     )
-    context.user_data["cart_prompt_message_id"] = prompt.message_id
     return CHOOSING_ADD_MORE
-
 
 async def _start_checkout_from_cart(message, context, user_id):
     cart = _get_cart(context)
@@ -1046,51 +1035,6 @@ async def _start_checkout_from_cart(message, context, user_id):
         reply_markup=delivery_keyboard(),
     )
     return CHOOSING_DELIVERY
-
-
-async def handle_cart_action(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Consume the cart-summary inline action once, only for its originating message."""
-    query = update.callback_query
-    if query is None:
-        return CHOOSING_ADD_MORE
-
-    data = getattr(query, "data", "") or ""
-    parts = data.split(":")
-    if len(parts) != 3 or parts[0] != "cart":
-        await query.answer("این دکمه معتبر نیست.", show_alert=True)
-        return CHOOSING_ADD_MORE
-
-    action, token = parts[1], parts[2]
-    user_data = context.user_data
-    expected_message_id = user_data.get("cart_prompt_message_id")
-    current_token = user_data.get("cart_prompt_token")
-    actual_message_id = getattr(getattr(query, "message", None), "message_id", None)
-    if (
-        action not in ("add", "finish")
-        or not token
-        or token != current_token
-        or expected_message_id is None
-        or actual_message_id != expected_message_id
-    ):
-        await query.answer("این دکمه قبلاً استفاده شده یا دیگر معتبر نیست.", show_alert=True)
-        return CHOOSING_ADD_MORE
-
-    # Consume before doing any work: repeated/late taps cannot add or checkout twice.
-    user_data.pop("cart_prompt_token", None)
-    user_data.pop("cart_prompt_message_id", None)
-    await query.answer()
-    try:
-        await query.edit_message_reply_markup(reply_markup=None)
-    except BadRequest:
-        logger.debug("حذف دکمه‌های سبد پس از انتخاب انجام نشد", exc_info=True)
-
-    if action == "add":
-        await query.message.reply_text("📚 محصول بعدی را انتخاب کنید:", reply_markup=main_keyboard())
-        return ORDER_ENTRY
-
-    return await _start_checkout_from_cart(
-        query.message, context, getattr(getattr(update, "effective_user", None), "id", None)
-    )
 
 
 async def _finish_item(update: Update, context: ContextTypes.DEFAULT_TYPE):
