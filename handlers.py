@@ -829,44 +829,76 @@ async def get_name(update: Update, context: ContextTypes.DEFAULT_TYPE):
     return ConversationHandler.END
 
 
+def _is_bare_booklet_selection(order):
+    """True only for the teacher/grade browsing stub, not a configured cart item."""
+    if not isinstance(order, dict) or order.get("type") != "jozve":
+        return False
+    return not any(order.get(key) for key in (
+        "chapter", "print_type", "price", "file_id", "pages"
+    ))
+
+
+def _collection_conflict(user_data):
+    """Return the real in-progress work that a collection link must not overwrite."""
+    checkout = user_data.get("checkout")
+    if isinstance(checkout, dict) and checkout:
+        return "checkout"
+    order = user_data.get("order")
+    if isinstance(order, dict) and order and not _is_bare_booklet_selection(order):
+        return "item"
+    return None
+
+
 async def restart_order(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """
     شروع دوباره از وسط گفتگوی سفارش.
 
-    نکته‌ی مهم: این تابع از داخل order_conv صدا زده می‌شود. اگر کاربر هنوز
-    ثبت‌نام نکرده باشد، start() مقدار NAME (حالت ۱) را برمی‌گرداند؛ ولی
-    order_conv برای حالت ۱ هیچ هندلری ندارد. در نتیجه ConversationHandler
-    وضعیت ۱ را برای order_conv ذخیره می‌کرد و کاربر برای همیشه گیر می‌کرد و
-    دیگر به هیچ پیامی پاسخی نمی‌گرفت.
-
-    بنابراین ثبت‌نام از این مسیر انجام نمی‌شود و کاربر به /start هدایت می‌گردد
-    (مرحله‌ی NAME متعلق به registration_conv است، نه order_conv).
+    لینک مجموعه، شروع مجدد سفارش نیست: باید سبد و داده‌های کاربر را حفظ کند.
+    فقط سفارش/آیتم واقعاً در حال تکمیل یا تسویه مانع ورود فوری به چاپ مجموعه است؛
+    وضعیت ذخیره‌شده‌ی ConversationHandler به‌تنهایی نشانه‌ی سفارش فعال نیست.
     """
-    # A collection deep link must not erase an order that is already in progress.
     args = getattr(context, "args", []) or []
-    is_collection_deep_link = any(
-        isinstance(arg, str) and arg.startswith("collection_") for arg in args
+    collection_arg = next(
+        (arg for arg in args
+         if isinstance(arg, str) and arg.startswith("collection_")),
+        None,
     )
-    if is_collection_deep_link:
-        persistence = getattr(context.application, "persistence", None)
-        active_state = None
-        if persistence is not None:
-            try:
-                # Flush the current ConversationHandler state first; PicklePersistence
-                # otherwise may still hold the previous periodic snapshot.
-                await context.application.update_persistence()
-                conversations = await persistence.get_conversations("order_conv")
-                key = (update.effective_chat.id, update.effective_user.id)
-                active_state = conversations.get(key)
-            except Exception:
-                logger.exception("Could not inspect active order conversation before collection deep link")
-        if active_state is not None:
-            await _safe_reply_text(
-                update,
-                "یک سفارش در حال انجام دارید. برای جلوگیری از به‌هم‌خوردن آن، "
-                "ابتدا سفارش فعلی را تمام یا لغو کنید؛ سپس لینک مجموعه را دوباره باز کنید.",
+    if collection_arg is not None:
+        try:
+            collection_id = int(collection_arg.removeprefix("collection_"))
+        except (TypeError, ValueError):
+            collection_id = 0
+        if collection_id > 0:
+            context.user_data["pending_print_collection_id"] = collection_id
+
+        conflict = _collection_conflict(context.user_data)
+        if conflict:
+            message = (
+                "ابتدا مرحلهٔ فعلی سفارش یا پرداخت را تمام کنید. "
+                "اطلاعات و اقلام سبد شما حفظ شده‌اند؛ بعد از آن لینک مجموعه را دوباره باز کنید."
             )
-            return active_state
+            await _safe_reply_text(update, message)
+            # Preserve a real active conversation when one exists. A stale
+            # persisted state is deliberately not treated as an order by itself.
+            persistence = getattr(getattr(context, "application", None), "persistence", None)
+            if persistence is not None:
+                try:
+                    conversations = await persistence.get_conversations("order_conv")
+                    key = (update.effective_chat.id, update.effective_user.id)
+                    active_state = conversations.get(key)
+                    if active_state is not None:
+                        return active_state
+                except Exception:
+                    logger.exception("Could not inspect order conversation while deferring collection link")
+            return ConversationHandler.END
+
+        # A teacher/grade-only jozve object is navigation context, not a cart item.
+        if _is_bare_booklet_selection(context.user_data.get("order")):
+            context.user_data.pop("order", None)
+
+        # Do not clear user_data here: cart, checkout generation, and analytics
+        # context must survive a collection deep link.
+        return await start(update, context)
 
     checkout_generation = context.user_data.get("checkout_generation", 0)
     context.user_data.clear()
@@ -1961,6 +1993,17 @@ async def start_special_pdf_collection_print(update: Update, context: ContextTyp
         await query.answer("این مجموعه دیگر در دسترس نیست.", show_alert=True)
         return CHOOSING_CHAPTER
 
+    conflict = _collection_conflict(context.user_data)
+    if conflict:
+        await query.answer(
+            "ابتدا مرحلهٔ فعلی سفارش یا پرداخت را تمام کنید؛ اطلاعات سبد شما حفظ می‌شود.",
+            show_alert=True,
+        )
+        return CHOOSING_CHAPTER
+
+    if _is_bare_booklet_selection(context.user_data.get("order")):
+        context.user_data.pop("order", None)
+
     await query.answer()
     return await _begin_special_pdf_collection_print(query.message, context, collection)
 
@@ -2262,6 +2305,18 @@ async def start_pending_exam_print(update: Update, context: ContextTypes.DEFAULT
 
     collection_id = context.user_data.pop("pending_print_collection_id", None)
     if collection_id:
+        conflict = _collection_conflict(context.user_data)
+        if conflict:
+            context.user_data["pending_print_collection_id"] = collection_id
+            await update.message.reply_text(
+                "ابتدا مرحلهٔ فعلی سفارش یا پرداخت را تمام کنید. "
+                "سبد خرید و اطلاعات فعلی شما حفظ شده‌اند؛ سپس همین دکمه را دوباره بزنید."
+            )
+            return ConversationHandler.END
+
+        if _is_bare_booklet_selection(context.user_data.get("order")):
+            context.user_data.pop("order", None)
+
         from database import get_special_pdf_collection_by_id
         collection = get_special_pdf_collection_by_id(int(collection_id), include_inactive=False)
         if not collection:
