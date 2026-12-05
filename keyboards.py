@@ -1,4 +1,4 @@
-from telegram import ReplyKeyboardMarkup, ReplyKeyboardRemove
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, ReplyKeyboardMarkup, ReplyKeyboardRemove
 import re
 
 from prices import (
@@ -80,9 +80,14 @@ def _nav_rows(include_back: bool = True):
     return rows
 
 
-def add_more_keyboard():
-    keyboard = [[ADD_MORE_BUTTON], [FINISH_ORDER_BUTTON]] + _nav_rows()
-    return ReplyKeyboardMarkup(keyboard, resize_keyboard=True)
+def add_more_keyboard(token: str):
+    """One-use inline actions tied to the exact cart-summary message."""
+    return InlineKeyboardMarkup([
+        [
+            InlineKeyboardButton("➕ افزودن محصول", callback_data=f"cart:add:{token}"),
+            InlineKeyboardButton("✅ پایان افزودن و ادامه به پرداخت", callback_data=f"cart:finish:{token}"),
+        ]
+    ])
 
 
 def discount_prompt_keyboard():
