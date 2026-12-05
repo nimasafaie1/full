@@ -83,10 +83,8 @@ def _nav_rows(include_back: bool = True):
 def add_more_keyboard(token: str):
     """One-use inline actions tied to the exact cart-summary message."""
     return InlineKeyboardMarkup([
-        [
-            InlineKeyboardButton("➕ افزودن محصول", callback_data=f"cart:add:{token}"),
-            InlineKeyboardButton("✅ پایان افزودن و ادامه به پرداخت", callback_data=f"cart:finish:{token}"),
-        ]
+        [InlineKeyboardButton("➕ افزودن محصول", callback_data=f"cart:add:{token}")],
+        [InlineKeyboardButton("✅ پایان افزودن و ادامه ثبت سفارش", callback_data=f"cart:finish:{token}")],
     ])
 
 
