@@ -123,9 +123,11 @@ class SpecialPdfArchiveTests(unittest.TestCase):
 
 
 class SpecialPdfArchiveAsyncTests(unittest.IsolatedAsyncioTestCase):
-    async def test_archived_collection_is_copied_with_inline_print_button(self):
-        reply_markup = object()
-        bot = SimpleNamespace(copy_message=AsyncMock(return_value=SimpleNamespace(message_id=99)))
+    async def test_archived_collection_copy_has_forwardable_deep_link_button(self):
+        bot = SimpleNamespace(
+            get_me=AsyncMock(return_value=SimpleNamespace(username="chapalmabot")),
+            copy_message=AsyncMock(return_value=SimpleNamespace(message_id=99)),
+        )
         collection = {
             "id": 7,
             "archive_channel_id": -1005667353062,
@@ -133,16 +135,49 @@ class SpecialPdfArchiveAsyncTests(unittest.IsolatedAsyncioTestCase):
         }
 
         result = await handlers._send_special_pdf_collection_message(
-            bot, chat_id=123456, collection=collection, reply_markup=reply_markup
+            bot, chat_id=123456, collection=collection
         )
 
         self.assertEqual(result.message_id, 99)
-        bot.copy_message.assert_awaited_once_with(
-            chat_id=123456,
-            from_chat_id=-1005667353062,
-            message_id=42,
-            reply_markup=reply_markup,
+        bot.get_me.assert_awaited_once()
+        bot.copy_message.assert_awaited_once()
+        kwargs = bot.copy_message.await_args.kwargs
+        self.assertEqual(kwargs["chat_id"], 123456)
+        self.assertEqual(kwargs["from_chat_id"], -1005667353062)
+        self.assertEqual(kwargs["message_id"], 42)
+        button = kwargs["reply_markup"].inline_keyboard[0][0]
+        self.assertEqual(button.text, "🖨 پرینت این فایل")
+        self.assertEqual(
+            button.url,
+            "https://t.me/chapalmabot?start=collection_7",
         )
+        self.assertIsNone(button.callback_data)
+
+    async def test_collection_print_helper_enters_existing_quantity_flow(self):
+        context = SimpleNamespace(user_data={})
+        message = SimpleNamespace(reply_text=AsyncMock())
+        collection = {
+            "id": 12,
+            "title": "مجموعه امتحانات شیمی",
+            "teacher": "امامی",
+            "subject": "شیمی",
+            "grade": "دوازدهم",
+            "chapter": "فصل ۱",
+            "file_id": "file-12",
+            "pages": 18,
+            "archive_channel_id": -1005667353062,
+            "archive_message_id": 55,
+        }
+
+        state = await handlers._begin_special_pdf_collection_print(
+            message, context, collection
+        )
+
+        self.assertEqual(state, handlers.WAITING_COLLECTION_QUANTITY)
+        self.assertEqual(context.user_data["order"]["collection_id"], 12)
+        self.assertEqual(context.user_data["order"]["type"], "collection")
+        self.assertEqual(context.user_data["order"]["pages"], 18)
+        message.reply_text.assert_awaited_once()
 
 
 if __name__ == "__main__":
