@@ -2,6 +2,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+from telegram import ReplyKeyboardMarkup
 import handlers
 from keyboards import add_more_keyboard
 
@@ -9,7 +10,7 @@ from keyboards import add_more_keyboard
 class CartReplyKeyboardTests(unittest.IsolatedAsyncioTestCase):
     def test_cart_keyboard_restores_previous_reply_buttons(self):
         keyboard = add_more_keyboard()
-        self.assertIsInstance(keyboard, handlers.ReplyKeyboardMarkup)
+        self.assertIsInstance(keyboard, ReplyKeyboardMarkup)
         self.assertEqual(keyboard.keyboard[0][0], handlers.ADD_MORE_BUTTON)
         self.assertEqual(keyboard.keyboard[1][0], handlers.FINISH_ORDER_BUTTON)
 
