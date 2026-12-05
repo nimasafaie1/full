@@ -11,8 +11,8 @@ class CartReplyKeyboardTests(unittest.IsolatedAsyncioTestCase):
     def test_cart_keyboard_restores_previous_reply_buttons(self):
         keyboard = add_more_keyboard()
         self.assertIsInstance(keyboard, ReplyKeyboardMarkup)
-        self.assertEqual(keyboard.keyboard[0][0], handlers.ADD_MORE_BUTTON)
-        self.assertEqual(keyboard.keyboard[1][0], handlers.FINISH_ORDER_BUTTON)
+        self.assertEqual(keyboard.keyboard[0][0].text, handlers.ADD_MORE_BUTTON)
+        self.assertEqual(keyboard.keyboard[1][0].text, handlers.FINISH_ORDER_BUTTON)
 
     async def test_cart_prompt_uses_reply_keyboard_and_preserves_cart(self):
         cart = [{"type": "exam", "chapter": "آزمون", "price": 1000}]
