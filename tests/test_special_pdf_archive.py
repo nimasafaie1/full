@@ -123,6 +123,51 @@ class SpecialPdfArchiveTests(unittest.TestCase):
 
 
 class SpecialPdfArchiveAsyncTests(unittest.IsolatedAsyncioTestCase):
+    async def test_collection_start_payload_is_saved_for_registered_user(self):
+        with unittest.mock.patch("handlers.get_user", return_value={"telegram_id": 321}), \
+             unittest.mock.patch("handlers.record_user_activity"):
+            message = SimpleNamespace(reply_text=AsyncMock())
+            update = SimpleNamespace(
+                effective_user=SimpleNamespace(id=321),
+                message=message,
+            )
+            context = SimpleNamespace(args=["collection_17"], user_data={})
+
+            state = await handlers.start(update, context)
+
+        self.assertEqual(state, handlers.ConversationHandler.END)
+        self.assertEqual(context.user_data["pending_print_collection_id"], 17)
+        message.reply_text.assert_awaited_once()
+
+    async def test_collection_deep_link_preserves_active_order_state(self):
+        active_state = handlers.WAITING_COLLECTION_QUANTITY
+        persistence = SimpleNamespace(
+            get_conversations=AsyncMock(return_value={(123456, 654321): active_state})
+        )
+        application = SimpleNamespace(
+            persistence=persistence,
+            update_persistence=AsyncMock(),
+        )
+        context = SimpleNamespace(
+            args=["collection_17"],
+            user_data={"order": {"type": "collection", "collection_id": 4}},
+            application=application,
+        )
+        message = SimpleNamespace(reply_text=AsyncMock())
+        update = SimpleNamespace(
+            effective_chat=SimpleNamespace(id=123456),
+            effective_user=SimpleNamespace(id=654321),
+            message=message,
+        )
+
+        state = await handlers.restart_order(update, context)
+
+        self.assertEqual(state, active_state)
+        self.assertEqual(context.user_data["order"]["collection_id"], 4)
+        application.update_persistence.assert_awaited_once()
+        persistence.get_conversations.assert_awaited_once_with("order_conv")
+        message.reply_text.assert_awaited_once()
+
     async def test_archived_collection_copy_has_forwardable_deep_link_button(self):
         bot = SimpleNamespace(
             get_me=AsyncMock(return_value=SimpleNamespace(username="chapalmabot")),
