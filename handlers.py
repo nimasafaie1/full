@@ -1005,10 +1005,31 @@ def _item_line(item: dict) -> str:
     return f"• {title} — {format_price(item.get('price') or 0)}"
 
 
+def _cart_summary_line(item: dict) -> str:
+    """Compact one-line cart label; keep _item_line detailed for confirmations."""
+    if item.get("type") == "collection":
+        subject = item.get("subject") or ""
+        chapter = item.get("collection_chapter") or ""
+        if subject and chapter:
+            title = f"📚 مجموعه {subject} {chapter}"
+        else:
+            title = f"📚 {item.get('title') or item.get('chapter') or 'مجموعه PDF'}"
+        quantity = max(1, int(item.get("quantity") or 1))
+        if quantity > 1:
+            quantity_text = str(quantity).translate(str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹"))
+            title += f" × {quantity_text}"
+        details = [item.get("print_type"), item.get("binding") or "بدون صحافی"]
+        details = [value for value in details if value]
+        if details:
+            title += " — " + "، ".join(details)
+        return f"• {title} — {format_price(item.get('price') or 0)}"
+    return _item_line(item)
+
+
 async def _show_add_more_prompt(update: Update, context: ContextTypes.DEFAULT_TYPE, prefix: str = ""):
     cart = _get_cart(context)
     total = sum(item.get("price") or 0 for item in cart)
-    items_text = "\n".join(_item_line(item) for item in cart)
+    items_text = "\n".join(_cart_summary_line(item) for item in cart)
     await update.message.reply_text(
         f"{prefix}"
         f"🧾 سبد خرید شما:\n{items_text}\n\n"
