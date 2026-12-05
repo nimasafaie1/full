@@ -107,6 +107,7 @@ from handlers import (
     choose_nazari_grade,
     choose_nazari_booklet,
     choose_add_more,
+    handle_cart_action,
     receive_file,
     choose_file_option,
     choose_binding,
@@ -356,7 +357,10 @@ order_conv = ConversationHandler(
         CHOOSING_COLOR: [MessageHandler(filters.TEXT & ~filters.COMMAND, choose_color)],
         CHOOSING_NAZARI_GRADE: [MessageHandler(filters.TEXT & ~filters.COMMAND, choose_nazari_grade)],
         CHOOSING_NAZARI_BOOKLET: [MessageHandler(filters.TEXT & ~filters.COMMAND, choose_nazari_booklet)],
-        CHOOSING_ADD_MORE: [MessageHandler(filters.TEXT & ~filters.COMMAND, choose_add_more)],
+        CHOOSING_ADD_MORE: [
+            CallbackQueryHandler(handle_cart_action, pattern=r"^cart:(?:add|finish):[0-9a-f]{16}$"),
+            MessageHandler(filters.TEXT & ~filters.COMMAND, choose_add_more),
+        ],
         ORDER_ENTRY: [MessageHandler(filters.TEXT & ~filters.COMMAND, start_order_flow)],
 
         WAITING_FILE: [MessageHandler(filters.ALL & ~filters.COMMAND, receive_file)],
