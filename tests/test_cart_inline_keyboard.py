@@ -26,9 +26,9 @@ class CartInlineKeyboardTests(unittest.IsolatedAsyncioTestCase):
 
     def test_cart_keyboard_has_two_inline_actions_bound_to_token(self):
         keyboard = add_more_keyboard("0123456789abcdef")
-        self.assertEqual(len(keyboard.inline_keyboard), 1)
-        self.assertEqual(len(keyboard.inline_keyboard[0]), 2)
-        callbacks = [button.callback_data for button in keyboard.inline_keyboard[0]]
+        self.assertEqual(len(keyboard.inline_keyboard), 2)
+        self.assertEqual([len(row) for row in keyboard.inline_keyboard], [1, 1])
+        callbacks = [button.callback_data for row in keyboard.inline_keyboard for button in row]
         self.assertEqual(callbacks, [
             "cart:add:0123456789abcdef",
             "cart:finish:0123456789abcdef",
