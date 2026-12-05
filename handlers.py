@@ -852,6 +852,9 @@ async def restart_order(update: Update, context: ContextTypes.DEFAULT_TYPE):
         active_state = None
         if persistence is not None:
             try:
+                # Flush the current ConversationHandler state first; PicklePersistence
+                # otherwise may still hold the previous periodic snapshot.
+                await context.application.update_persistence()
                 conversations = await persistence.get_conversations("order_conv")
                 key = (update.effective_chat.id, update.effective_user.id)
                 active_state = conversations.get(key)
