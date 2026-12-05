@@ -769,13 +769,21 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 context.user_data["pending_print_exam_id"] = int(arg.removeprefix("print_exam_"))
             except ValueError:
                 context.user_data.pop("pending_print_exam_id", None)
+        elif arg.startswith("collection_"):
+            try:
+                collection_id = int(arg.removeprefix("collection_"))
+                if collection_id > 0:
+                    context.user_data["pending_print_collection_id"] = collection_id
+            except ValueError:
+                context.user_data.pop("pending_print_collection_id", None)
 
     old_user = get_user(user.id)
 
     if old_user:
-        if context.user_data.get("pending_print_exam_id"):
+        if (context.user_data.get("pending_print_exam_id")
+                or context.user_data.get("pending_print_collection_id")):
             await update.message.reply_text(
-                "فایل آزمون انتخاب شد. برای ادامه سفارش چاپ، دکمه زیر را بزنید:",
+                "فایل انتخاب شد. برای ادامه سفارش چاپ، دکمه زیر را بزنید:",
                 reply_markup=ReplyKeyboardMarkup([[PRINT_PENDING_FILE_BUTTON]], resize_keyboard=True),
             )
         else:
@@ -804,10 +812,11 @@ async def get_name(update: Update, context: ContextTypes.DEFAULT_TYPE):
         pass
     save_user(user.id, user.username, full_name, None)
 
-    if context.user_data.get("pending_print_exam_id"):
+    if (context.user_data.get("pending_print_exam_id")
+            or context.user_data.get("pending_print_collection_id")):
         await update.message.reply_text(
             f"✅ نام شما ثبت شد:\n{full_name}\n\n"
-            "فایل آزمون انتخاب شده است. برای ادامه سفارش چاپ، دکمه زیر را بزنید:",
+            "فایل انتخاب شده است. برای ادامه سفارش چاپ، دکمه زیر را بزنید:",
             reply_markup=ReplyKeyboardMarkup([[PRINT_PENDING_FILE_BUTTON]], resize_keyboard=True),
         )
     else:
@@ -833,6 +842,29 @@ async def restart_order(update: Update, context: ContextTypes.DEFAULT_TYPE):
     بنابراین ثبت‌نام از این مسیر انجام نمی‌شود و کاربر به /start هدایت می‌گردد
     (مرحله‌ی NAME متعلق به registration_conv است، نه order_conv).
     """
+    # A collection deep link must not erase an order that is already in progress.
+    args = getattr(context, "args", []) or []
+    is_collection_deep_link = any(
+        isinstance(arg, str) and arg.startswith("collection_") for arg in args
+    )
+    if is_collection_deep_link:
+        persistence = getattr(context.application, "persistence", None)
+        active_state = None
+        if persistence is not None:
+            try:
+                conversations = await persistence.get_conversations("order_conv")
+                key = (update.effective_chat.id, update.effective_user.id)
+                active_state = conversations.get(key)
+            except Exception:
+                logger.exception("Could not inspect active order conversation before collection deep link")
+        if active_state is not None:
+            await _safe_reply_text(
+                update,
+                "یک سفارش در حال انجام دارید. برای جلوگیری از به‌هم‌خوردن آن، "
+                "ابتدا سفارش فعلی را تمام یا لغو کنید؛ سپس لینک مجموعه را دوباره باز کنید.",
+            )
+            return active_state
+
     checkout_generation = context.user_data.get("checkout_generation", 0)
     context.user_data.clear()
     if checkout_generation:
@@ -1287,8 +1319,14 @@ async def choose_nazari_booklet(update: Update, context: ContextTypes.DEFAULT_TY
     return await _finish_item(update, context)
 
 
-async def _send_special_pdf_collection_message(bot, chat_id, collection, reply_markup):
-    """Send an archived collection as a fresh copy with its own usable print button."""
+async def _send_special_pdf_collection_message(bot, chat_id, collection):
+    """Send a collection with a shareable deep-link print button."""
+    bot_info = await bot.get_me()
+    deep_link = f"https://t.me/{bot_info.username}?start=collection_{int(collection['id'])}"
+    reply_markup = InlineKeyboardMarkup([[
+        InlineKeyboardButton("🖨 پرینت این فایل", url=deep_link)
+    ]])
+
     if collection.get("archive_channel_id") and collection.get("archive_message_id"):
         return await bot.copy_message(
             chat_id=chat_id,
@@ -1347,18 +1385,11 @@ async def choose_chapter(update: Update, context: ContextTypes.DEFAULT_TYPE):
             teacher=teacher, grade=grade, subject=collection.get("subject"),
             item_key=collection.get("title"), item_id=collection.get("id"),
         )
-        reply_markup = InlineKeyboardMarkup([[
-            InlineKeyboardButton(
-                "🖨 پرینت این فایل",
-                callback_data=f"print_collection:{collection['id']}",
-            )
-        ]])
         try:
             sent = await _send_special_pdf_collection_message(
                 context.bot,
                 chat_id=update.effective_chat.id,
                 collection=collection,
-                reply_markup=reply_markup,
             )
         except Exception:
             logger.exception("Sending special PDF collection %s with print button failed", collection["id"])
@@ -1881,6 +1912,34 @@ async def start_emami_chemistry_print(update: Update, context: ContextTypes.DEFA
     return CHOOSING_EXAM_QUANTITY
 
 
+async def _begin_special_pdf_collection_print(message, context, collection):
+    """Enter the existing collection print flow from either a callback or a deep link."""
+    context.user_data["order"] = {
+        "type": "collection",
+        "teacher": collection["teacher"],
+        "subject": collection["subject"],
+        "grade": collection["grade"],
+        "chapter": collection["title"],
+        "collection_chapter": collection["chapter"],
+        "title": collection["title"],
+        "file_name": f"{collection['title']}.pdf",
+        "file_id": collection["file_id"],
+        "source_file_id": collection["file_id"],
+        "collection_id": collection["id"],
+        "archive_channel_id": collection.get("archive_channel_id"),
+        "archive_message_id": collection.get("archive_message_id"),
+        "pages": int(collection["pages"]),
+        "quantity": 1,
+    }
+    await message.reply_text(
+        f"🖨 سفارش چاپ مجموعه «{collection['title']}»\n"
+        f"📄 تعداد صفحات: {collection['pages']}\n\n"
+        "تعداد نسخه مورد نظر را به‌صورت عدد ارسال کنید:",
+        reply_markup=restart_keyboard(),
+    )
+    return WAITING_COLLECTION_QUANTITY
+
+
 async def start_special_pdf_collection_print(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     if query is None or not query.message or query.message.chat.type != "private":
@@ -1900,30 +1959,7 @@ async def start_special_pdf_collection_print(update: Update, context: ContextTyp
         return CHOOSING_CHAPTER
 
     await query.answer()
-    context.user_data["order"] = {
-        "type": "collection",
-        "teacher": collection["teacher"],
-        "subject": collection["subject"],
-        "grade": collection["grade"],
-        "chapter": collection["title"],
-        "collection_chapter": collection["chapter"],
-        "title": collection["title"],
-        "file_name": f"{collection['title']}.pdf",
-        "file_id": collection["file_id"],
-        "source_file_id": collection["file_id"],
-        "collection_id": collection["id"],
-        "archive_channel_id": collection.get("archive_channel_id"),
-        "archive_message_id": collection.get("archive_message_id"),
-        "pages": int(collection["pages"]),
-        "quantity": 1,
-    }
-    await query.message.reply_text(
-        f"🖨 سفارش چاپ مجموعه «{collection['title']}»\n"
-        f"📄 تعداد صفحات: {collection['pages']}\n\n"
-        "تعداد نسخه مورد نظر را به‌صورت عدد ارسال کنید:",
-        reply_markup=restart_keyboard(),
-    )
-    return WAITING_COLLECTION_QUANTITY
+    return await _begin_special_pdf_collection_print(query.message, context, collection)
 
 
 async def receive_special_collection_quantity(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -2220,6 +2256,18 @@ async def _begin_exam_print_flow(message, context: ContextTypes.DEFAULT_TYPE, ex
 async def start_pending_exam_print(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if getattr(update.message, "text", None) != PRINT_PENDING_FILE_BUTTON:
         return ConversationHandler.END
+
+    collection_id = context.user_data.pop("pending_print_collection_id", None)
+    if collection_id:
+        from database import get_special_pdf_collection_by_id
+        collection = get_special_pdf_collection_by_id(int(collection_id), include_inactive=False)
+        if not collection:
+            await update.message.reply_text(
+                "این مجموعه دیگر در دسترس نیست.", reply_markup=main_keyboard()
+            )
+            return ConversationHandler.END
+        return await _begin_special_pdf_collection_print(update.message, context, collection)
+
     exam_id = context.user_data.pop("pending_print_exam_id", None)
     if not exam_id:
         await update.message.reply_text("درخواست چاپ معلقی پیدا نشد.", reply_markup=main_keyboard())
