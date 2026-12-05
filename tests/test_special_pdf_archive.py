@@ -139,19 +139,45 @@ class SpecialPdfArchiveAsyncTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(context.user_data["pending_print_collection_id"], 17)
         message.reply_text.assert_awaited_once()
 
-    async def test_collection_deep_link_preserves_active_order_state(self):
-        active_state = handlers.WAITING_COLLECTION_QUANTITY
+    async def test_collection_deep_link_ignores_stale_conversation_and_preserves_cart(self):
+        cart = [
+            {"type": "jozve", "teacher": "امامی", "grade": "دوازدهم",
+             "chapter": "فصل ۱", "print_type": "رنگی", "price": 120000},
+            {"type": "exam", "chapter": "آزمون آزمایشی", "price": 80000},
+        ]
+        context = SimpleNamespace(
+            args=["collection_17"],
+            user_data={"cart": cart, "checkout_generation": 6},
+        )
+        message = SimpleNamespace(reply_text=AsyncMock())
+        update = SimpleNamespace(
+            effective_chat=SimpleNamespace(id=123456),
+            effective_user=SimpleNamespace(id=654321),
+            message=message,
+        )
+
+        with unittest.mock.patch("handlers.get_user", return_value={"telegram_id": 654321}), \
+             unittest.mock.patch("handlers.record_user_activity"):
+            state = await handlers.restart_order(update, context)
+
+        self.assertEqual(state, handlers.ConversationHandler.END)
+        self.assertEqual(context.user_data["pending_print_collection_id"], 17)
+        self.assertEqual(context.user_data["cart"], cart)
+        self.assertEqual(context.user_data["checkout_generation"], 6)
+        message.reply_text.assert_awaited_once()
+
+    async def test_collection_deep_link_defers_when_a_real_item_is_being_configured(self):
+        active_state = handlers.CHOOSING_FILE_OPTION
         persistence = SimpleNamespace(
             get_conversations=AsyncMock(return_value={(123456, 654321): active_state})
         )
-        application = SimpleNamespace(
-            persistence=persistence,
-            update_persistence=AsyncMock(),
-        )
         context = SimpleNamespace(
             args=["collection_17"],
-            user_data={"order": {"type": "collection", "collection_id": 4}},
-            application=application,
+            user_data={
+                "cart": [{"type": "exam", "chapter": "آزمون قبلی", "price": 80000}],
+                "order": {"type": "custom", "file_name": "draft.pdf", "pages": 12},
+            },
+            application=SimpleNamespace(persistence=persistence),
         )
         message = SimpleNamespace(reply_text=AsyncMock())
         update = SimpleNamespace(
@@ -163,9 +189,37 @@ class SpecialPdfArchiveAsyncTests(unittest.IsolatedAsyncioTestCase):
         state = await handlers.restart_order(update, context)
 
         self.assertEqual(state, active_state)
-        self.assertEqual(context.user_data["order"]["collection_id"], 4)
-        application.update_persistence.assert_awaited_once()
+        self.assertEqual(context.user_data["pending_print_collection_id"], 17)
+        self.assertEqual(context.user_data["order"]["file_name"], "draft.pdf")
+        self.assertEqual(len(context.user_data["cart"]), 1)
         persistence.get_conversations.assert_awaited_once_with("order_conv")
+        message.reply_text.assert_awaited_once()
+
+    async def test_collection_deep_link_defers_during_checkout_without_changing_cart(self):
+        active_state = handlers.CHOOSING_DELIVERY
+        cart = [{"type": "exam", "chapter": "آزمون پرداخت", "price": 90000}]
+        checkout = {"price": 90000, "base_price": 90000}
+        persistence = SimpleNamespace(
+            get_conversations=AsyncMock(return_value={(123456, 654321): active_state})
+        )
+        context = SimpleNamespace(
+            args=["collection_17"],
+            user_data={"cart": cart, "checkout": checkout},
+            application=SimpleNamespace(persistence=persistence),
+        )
+        message = SimpleNamespace(reply_text=AsyncMock())
+        update = SimpleNamespace(
+            effective_chat=SimpleNamespace(id=123456),
+            effective_user=SimpleNamespace(id=654321),
+            message=message,
+        )
+
+        state = await handlers.restart_order(update, context)
+
+        self.assertEqual(state, active_state)
+        self.assertEqual(context.user_data["cart"], cart)
+        self.assertEqual(context.user_data["checkout"], checkout)
+        self.assertEqual(context.user_data["pending_print_collection_id"], 17)
         message.reply_text.assert_awaited_once()
 
     async def test_archived_collection_copy_has_forwardable_deep_link_button(self):
@@ -199,7 +253,8 @@ class SpecialPdfArchiveAsyncTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(button.callback_data)
 
     async def test_collection_print_helper_enters_existing_quantity_flow(self):
-        context = SimpleNamespace(user_data={})
+        existing_cart = [{"type": "exam", "chapter": "آزمون قبلی", "price": 80000}]
+        context = SimpleNamespace(user_data={"cart": existing_cart})
         message = SimpleNamespace(reply_text=AsyncMock())
         collection = {
             "id": 12,
@@ -222,6 +277,7 @@ class SpecialPdfArchiveAsyncTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(context.user_data["order"]["collection_id"], 12)
         self.assertEqual(context.user_data["order"]["type"], "collection")
         self.assertEqual(context.user_data["order"]["pages"], 18)
+        self.assertEqual(context.user_data["cart"], existing_cart)
         message.reply_text.assert_awaited_once()
 
 
