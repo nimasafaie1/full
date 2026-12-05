@@ -8,6 +8,28 @@ from keyboards import add_more_keyboard
 
 
 class CartReplyKeyboardTests(unittest.IsolatedAsyncioTestCase):
+    def test_collection_cart_summary_uses_short_title_but_confirmation_stays_detailed(self):
+        item = {
+            "type": "collection",
+            "title": "مجموعه امتحانات شیمی فصل اول",
+            "subject": "شیمی",
+            "collection_chapter": "فصل اول",
+            "print_type": "سیاه‌وسفید - پشت‌ورو",
+            "binding": "سیمی",
+            "quantity": 1,
+            "price": 742500,
+        }
+
+        summary = handlers._cart_summary_line(item)
+        confirmation = handlers._item_line(item)
+
+        self.assertIn("مجموعه شیمی فصل اول", summary)
+        self.assertNotIn("امتحانات", summary)
+        self.assertIn("سیاه‌وسفید - پشت‌ورو", summary)
+        self.assertIn("سیمی", summary)
+        self.assertIn("مجموعه امتحانات شیمی فصل اول", confirmation)
+        self.assertIn("قیمت هر نسخه", confirmation)
+
     def test_cart_keyboard_restores_previous_reply_buttons(self):
         keyboard = add_more_keyboard()
         self.assertIsInstance(keyboard, ReplyKeyboardMarkup)
