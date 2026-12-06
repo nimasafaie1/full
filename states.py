@@ -53,6 +53,10 @@ ADMIN_EXAM_DATE = 53
 ADMIN_EXAM_QUESTION_FILE = 54
 ADMIN_EXAM_ANSWER_FILE = 55
 
+# مرور فهرست ثبت‌شده جزوه‌های کوشکی توسط دانش‌آموز
+CHOOSING_KOUSHKI_BOOKLET = 80
+CHOOSING_KOUSHKI_COLOR = 81
+
 # مراحل ثبت جزوه جدید توسط ادمین (مکالمه‌ی جدا، فقط داخل گروه)
 ADMIN_BOOKLET_TEACHER = 70
 ADMIN_BOOKLET_SUBJECT = 71
