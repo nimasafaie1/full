@@ -1262,7 +1262,7 @@ async def choose_teacher(update: Update, context: ContextTypes.DEFAULT_TYPE):
         booklets = get_booklets_by_teacher(teacher)
         context.user_data["koushki_booklets"] = booklets
         await update.message.reply_text(
-            "📚 جزوه‌های استاد کوشکی\\n\\nجزوه موردنظرت رو انتخاب کن:",
+            "📚 جزوه‌های استاد کوشکی\n\nجزوه موردنظرت رو انتخاب کن:",
             reply_markup=koushki_booklet_keyboard(booklets),
         )
         return CHOOSING_KOUSHKI_BOOKLET
@@ -1367,7 +1367,7 @@ async def choose_koushki_booklet(update: Update, context: ContextTypes.DEFAULT_T
     )
 
     await update.message.reply_text(
-        f"📗 {booklet['title']} — {booklet['grade']} | {booklet['subject']}\\n\\nنوع چاپ را انتخاب کن:",
+        f"📗 {booklet['title']} — {booklet['grade']} | {booklet['subject']}\n\nنوع چاپ را انتخاب کن:",
         reply_markup=koushki_booklet_print_keyboard(booklet),
     )
     return CHOOSING_KOUSHKI_COLOR
