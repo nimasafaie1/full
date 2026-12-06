@@ -73,6 +73,8 @@ from states import (
     CHOOSING_COLOR,
     CHOOSING_NAZARI_GRADE,
     CHOOSING_NAZARI_BOOKLET,
+    CHOOSING_KOUSHKI_BOOKLET,
+    CHOOSING_KOUSHKI_COLOR,
     CHOOSING_ADD_MORE,
     ORDER_ENTRY,
     CHOOSING_DISCOUNT,
@@ -148,6 +150,8 @@ from database import (
     save_booklet,
     booklet_exists,
     get_booklets_by_teacher_grade_chapter,
+    get_booklets_by_teacher,
+    get_booklet_by_id,
     get_booklet_price,
     get_booklet_options,
     count_total_users,
@@ -207,6 +211,10 @@ from keyboards import (
     teacher_from_label,
     nazari_booklet_keyboard,
     nazari_booklet_from_label,
+    koushki_booklet_keyboard,
+    koushki_booklet_from_label,
+    koushki_booklet_print_keyboard,
+    koushki_booklet_print_from_label,
     RESTART_BUTTON,
     BACK_BUTTON,
     restart_keyboard,
@@ -436,9 +444,19 @@ def _calculate_current_cart_prices(cart):
             color = item.get("print_type")
             if color not in ("رنگی", "سیاه‌وسفید"):
                 return False, [], "نوع چاپ یکی از جزوه‌ها مشخص نیست."
-            new_price = get_jozve_price(
-                item.get("teacher"), item.get("grade"), item.get("chapter"), color
-            )
+            if item.get("booklet_id"):
+                booklet = get_booklet_by_id(item["booklet_id"])
+                price_key = "price_color" if color == "رنگی" else "price_bw"
+                available_key = "has_color" if color == "رنگی" else "has_bw"
+                new_price = (
+                    booklet.get(price_key)
+                    if booklet and booklet.get(available_key)
+                    else None
+                )
+            else:
+                new_price = get_jozve_price(
+                    item.get("teacher"), item.get("grade"), item.get("chapter"), color
+                )
 
         elif item_type == "nazari":
             new_price = get_nazari_booklet_price(
@@ -991,6 +1009,11 @@ def _item_line(item: dict) -> str:
         title = f"📙 {item.get('chapter')}"
     elif item.get("type") == "exam":
         title = f"📚 {item.get('teacher')} - {item.get('grade')} - {item.get('chapter')}"
+    elif item.get("booklet_id"):
+        title = (
+            f"📗 {item.get('teacher')} - {item.get('grade')} - "
+            f"{item.get('subject')} - {item.get('title') or item.get('chapter')}"
+        )
     else:
         title = f"{item.get('teacher')} - {item.get('grade')} - {item.get('chapter')}"
 
@@ -1235,6 +1258,15 @@ async def choose_teacher(update: Update, context: ContextTypes.DEFAULT_TYPE):
     )
     context.user_data["order"] = {"type": "jozve", "teacher": teacher}
 
+    if teacher == "کوشکی":
+        booklets = get_booklets_by_teacher(teacher)
+        context.user_data["koushki_booklets"] = booklets
+        await update.message.reply_text(
+            "📚 جزوه‌های استاد کوشکی\\n\\nجزوه موردنظرت رو انتخاب کن:",
+            reply_markup=koushki_booklet_keyboard(booklets),
+        )
+        return CHOOSING_KOUSHKI_BOOKLET
+
     if teacher == "نظری":
         await update.message.reply_text(
             "📚 جزوه استاد نظری\n\nلطفاً پایه تحصیلی را انتخاب کنید:",
@@ -1286,6 +1318,102 @@ async def choose_grade(update: Update, context: ContextTypes.DEFAULT_TYPE):
     )
 
     return CHOOSING_CHAPTER
+
+
+async def choose_koushki_booklet(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    restart_state = await _handle_restart(update, context)
+    if restart_state is not None:
+        return restart_state
+
+    text = update.message.text
+    if text == BACK_BUTTON:
+        context.user_data.pop("koushki_booklets", None)
+        await update.message.reply_text(
+            "📚 نوع جزوه رو انتخاب کن:",
+            reply_markup=main_keyboard(),
+        )
+        return ORDER_ENTRY
+
+    booklets = context.user_data.get("koushki_booklets")
+    if not isinstance(booklets, list):
+        booklets = get_booklets_by_teacher("کوشکی")
+        context.user_data["koushki_booklets"] = booklets
+
+    booklet = koushki_booklet_from_label(text, booklets)
+    if booklet is None:
+        await update.message.reply_text(
+            "لطفاً یکی از جزوه‌های فهرست را انتخاب کن.",
+            reply_markup=koushki_booklet_keyboard(booklets),
+        )
+        return CHOOSING_KOUSHKI_BOOKLET
+
+    order = _get_user_dict(context, "order")
+    if order is None:
+        return await _conversation_expired(update, context, ORDER_ENTRY)
+
+    order.update({
+        "type": "jozve",
+        "teacher": "کوشکی",
+        "grade": booklet["grade"],
+        "subject": booklet["subject"],
+        "chapter": booklet["chapter"],
+        "title": booklet["title"],
+        "booklet_id": booklet["id"],
+    })
+    _track_analytics(
+        update, context, "booklet_item_selected", "booklet",
+        teacher="کوشکی", grade=booklet["grade"], subject=booklet["subject"],
+        item_key=booklet["title"], item_id=booklet["id"],
+    )
+
+    await update.message.reply_text(
+        f"📗 {booklet['title']} — {booklet['grade']} | {booklet['subject']}\\n\\nنوع چاپ را انتخاب کن:",
+        reply_markup=koushki_booklet_print_keyboard(booklet),
+    )
+    return CHOOSING_KOUSHKI_COLOR
+
+
+async def choose_koushki_booklet_color(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    restart_state = await _handle_restart(update, context)
+    if restart_state is not None:
+        return restart_state
+
+    order = _get_user_dict(context, "order")
+    if order is None or not order.get("booklet_id"):
+        return await _conversation_expired(update, context, ORDER_ENTRY)
+
+    text = update.message.text
+    booklet = get_booklet_by_id(order["booklet_id"])
+    if not booklet:
+        booklets = get_booklets_by_teacher("کوشکی")
+        context.user_data["koushki_booklets"] = booklets
+        await update.message.reply_text(
+            "این جزوه دیگر در فهرست موجود نیست. لطفاً دوباره انتخاب کن.",
+            reply_markup=koushki_booklet_keyboard(booklets),
+        )
+        return CHOOSING_KOUSHKI_BOOKLET
+
+    if text == BACK_BUTTON:
+        booklets = get_booklets_by_teacher("کوشکی")
+        context.user_data["koushki_booklets"] = booklets
+        await update.message.reply_text(
+            "📚 جزوه موردنظرت رو انتخاب کن:",
+            reply_markup=koushki_booklet_keyboard(booklets),
+        )
+        return CHOOSING_KOUSHKI_BOOKLET
+
+    selected = koushki_booklet_print_from_label(text, booklet)
+    if selected is None:
+        await update.message.reply_text(
+            "لطفاً نوع چاپ را از گزینه‌های زیر انتخاب کن.",
+            reply_markup=koushki_booklet_print_keyboard(booklet),
+        )
+        return CHOOSING_KOUSHKI_COLOR
+
+    print_type, price = selected
+    order["print_type"] = print_type
+    order["price"] = price
+    return await _finish_item(update, context)
 
 
 async def choose_nazari_grade(update: Update, context: ContextTypes.DEFAULT_TYPE):
