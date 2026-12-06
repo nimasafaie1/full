@@ -185,6 +185,55 @@ def is_chapter_locked_label(text: str, grade: str, teacher: str = None) -> bool:
     return False
 
 
+def koushki_booklet_label(booklet: dict) -> str:
+    """برچسب فهرست جزوه کوشکی؛ پایه و درس برای تشخیص سریع نمایش داده می‌شوند."""
+    grade = booklet.get("grade") or ""
+    subject = booklet.get("subject") or ""
+    title = booklet.get("title") or booklet.get("chapter") or "جزوه بدون عنوان"
+    chapter = booklet.get("chapter") or ""
+    suffix = f" ({chapter})" if chapter and chapter != title else ""
+    return f"📗 {grade} | {subject} | {title}{suffix}"
+
+
+def koushki_booklet_keyboard(booklets):
+    keyboard = [[koushki_booklet_label(booklet)] for booklet in booklets]
+    if not keyboard:
+        keyboard = [["❌ هنوز جزوه‌ای برای استاد کوشکی ثبت نشده است"]]
+    keyboard += _nav_rows()
+    return ReplyKeyboardMarkup(keyboard, resize_keyboard=True)
+
+
+def koushki_booklet_from_label(text: str, booklets):
+    for booklet in booklets:
+        if text == koushki_booklet_label(booklet):
+            return booklet
+    return None
+
+
+def koushki_booklet_print_keyboard(booklet: dict):
+    from prices import format_price
+
+    keyboard = []
+    if booklet.get("has_bw") and booklet.get("price_bw") is not None:
+        keyboard.append([f"⚫ سیاه‌وسفید — {format_price(booklet['price_bw'])}"])
+    if booklet.get("has_color") and booklet.get("price_color") is not None:
+        keyboard.append([f"🌈 رنگی — {format_price(booklet['price_color'])}"])
+    keyboard += _nav_rows()
+    return ReplyKeyboardMarkup(keyboard, resize_keyboard=True)
+
+
+def koushki_booklet_print_from_label(text: str, booklet: dict):
+    from prices import format_price
+
+    if booklet.get("has_bw") and booklet.get("price_bw") is not None:
+        if text == f"⚫ سیاه‌وسفید — {format_price(booklet['price_bw'])}":
+            return "سیاه‌وسفید", int(booklet["price_bw"])
+    if booklet.get("has_color") and booklet.get("price_color") is not None:
+        if text == f"🌈 رنگی — {format_price(booklet['price_color'])}":
+            return "رنگی", int(booklet["price_color"])
+    return None
+
+
 def color_keyboard(price_color: int, price_bw):
     from prices import format_price
 
