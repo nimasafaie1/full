@@ -1700,6 +1700,39 @@ def booklet_exists(teacher, subject, grade, chapter, title):
     return row is not None
 
 
+def get_booklets_by_teacher(teacher):
+    """دریافت همه جزوه‌های یک استاد با ترتیب ثابت پایه‌ها: دهم، یازدهم، دوازدهم."""
+    conn = connect()
+    conn.row_factory = sqlite3.Row
+    cursor = conn.cursor()
+    cursor.execute("""
+        SELECT * FROM booklets
+        WHERE teacher = ?
+        ORDER BY
+            CASE grade
+                WHEN 'دهم' THEN 1
+                WHEN 'یازدهم' THEN 2
+                WHEN 'دوازدهم' THEN 3
+                ELSE 4
+            END,
+            id ASC
+    """, (teacher,))
+    rows = cursor.fetchall()
+    conn.close()
+    return [dict(row) for row in rows]
+
+
+def get_booklet_by_id(booklet_id):
+    """دریافت یک جزوه ثبت‌شده با شناسه یکتا."""
+    conn = connect()
+    conn.row_factory = sqlite3.Row
+    cursor = conn.cursor()
+    cursor.execute("SELECT * FROM booklets WHERE id = ?", (booklet_id,))
+    row = cursor.fetchone()
+    conn.close()
+    return dict(row) if row else None
+
+
 def get_booklets_by_teacher_grade_chapter(teacher, grade, chapter):
     """دریافت جزوه‌های یک ترکیب استاد/پایه/فصل."""
     conn = connect()
