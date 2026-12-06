@@ -88,7 +88,7 @@ class KoushkiCatalogTests(unittest.IsolatedAsyncioTestCase):
         booklet["price_color"] = None
         markup = koushki_booklet_print_keyboard(booklet)
         labels = [row[0].text for row in markup.keyboard]
-        self.assertEqual(labels[0], "⚫ سیاه‌وسفید — ۱۲۰٬۰۰۰ تومان")
+        self.assertEqual(labels[0], "⚫ سیاه‌وسفید — 120٬000 تومان")
         self.assertNotIn("🌈 رنگی", " ".join(labels))
         self.assertEqual(
             koushki_booklet_print_from_label(labels[0], booklet),
